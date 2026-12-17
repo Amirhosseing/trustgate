@@ -1,0 +1,63 @@
+name: 'TrustGate'
+description: 'Offline CI-to-cloud OIDC identity trust audit for GitHub Actions + Terraform/CloudFormation AWS IAM'
+author: 'Amirhosseing'
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  path:
+    description: 'Repository path to scan, relative to the workspace (or absolute)'
+    required: false
+    default: '.'
+  out:
+    description: 'Output format: text, json, sarif, md, mermaid'
+    required: false
+    default: 'sarif'
+  output:
+    description: 'Output file path, relative to the workspace unless absolute'
+    required: false
+    default: 'trustgate.sarif'
+  fail-on:
+    description: 'Exit 2 when findings are at or above: critical | high | medium | low | none'
+    required: false
+    default: 'high'
+  repo:
+    description: 'Repository owner/name for OIDC subjects (defaults to context or origin remote at the scan root)'
+    required: false
+    default: ''
+  context:
+    description: 'Context JSON path (from trustgate context) for branch and environment evidence'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.27.5'
+        cache: false
+    - name: Run trustgate
+      shell: bash
+      env:
+        TG_PATH: ${{ inputs.path }}
+        TG_OUT: ${{ inputs.out }}
+        TG_OUTPUT: ${{ inputs.output }}
+        TG_FAIL_ON: ${{ inputs.fail-on }}
+        TG_REPO: ${{ inputs.repo }}
+        TG_CONTEXT: ${{ inputs.context }}
+      run: |
+        set -euo pipefail
+        ROOT="$(pwd)"
+        abs() {
+          case "$1" in
+            /*|[A-Za-z]:*) printf '%s' "$1" ;;
+            *) printf '%s/%s' "$ROOT" "$1" ;;
+          esac
+        }
+        args=(scan "$(abs "$TG_PATH")" --out "$TG_OUT" --output "$(abs "$TG_OUTPUT")" --fail-on "$TG_FAIL_ON")
+        if [ -n "$TG_REPO" ]; then args+=(--repo "$TG_REPO"); fi
+        if [ -n "$TG_CONTEXT" ]; then args+=(--context "$(abs "$TG_CONTEXT")"); fi
+        cd "$GITHUB_ACTION_PATH"
+        go run ./cmd/trustgate "${args[@]}"

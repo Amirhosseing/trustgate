@@ -1,0 +1,13 @@
+{
+  "schema": "trustgate.context/v1",
+  "repository": "acme/payments",
+  "default_branch": "main",
+  "branches": ["main"],
+  "branches_collected": true,
+  "environments": {},
+  "environments_collected": true,
+  "role_accounts": {
+    "ci-runner": "111122223333",
+    "prod-admin": "222233334444"
+  }
+}

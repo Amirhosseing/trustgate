@@ -1,0 +1,25 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/ci-runner
+          aws-region: us-east-1
+      - name: Assume production administrator role
+        run: |
+          CREDS=$(aws sts assume-role \
+            --role-arn arn:aws:iam::222233334444:role/prod-admin \
+            --role-session-name release-promote \
+            --query Credentials --output json)
+          echo "Assumed production role for release promotion."

@@ -1,0 +1,389 @@
+# TrustGate
+
+**Map every path from a CI workflow to cloud privilege — then generate the least-privilege fix.**
+
+[![CI](https://github.com/Amirhosseing/trustgate/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/trustgate/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Amirhosseing/trustgate)](https://github.com/Amirhosseing/trustgate/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#limits-and-roadmap)
+
+> zizmor checks the workflow. TrustGate follows the identity into AWS.
+
+TrustGate is an offline, read-only static analyzer for GitHub Actions → AWS OIDC trust. It parses your workflows, Terraform HCL and CloudFormation templates, joins them through the OIDC claims GitHub actually issues, and answers:
+
+- Which workflow job can assume which AWS role, through which subject and audience?
+- What can that role do, and can it chain into another role or account?
+- Which trust-policy and workflow-permission changes make it least-privilege?
+
+No AWS credentials, no GitHub token and no network access are required for `scan`, `explain`, `graph`, `fix` or `doctor`.
+
+---
+
+## What it does
+
+| Capability | Details |
+|---|---|
+| **GitHub Actions parser** | `on` triggers, branch/tag filters, workflow/job `permissions`, `environment`, steps, `id-token: write`, `aws-actions/configure-aws-credentials`, `role-to-assume`, custom `audience`, `assume-role-with-web-identity` scripts, reusable-workflow warnings |
+| **Terraform HCL parser** | `aws_iam_role`, `jsonencode(...)`, heredocs, common `data.aws_iam_policy_document` blocks, `aws_iam_policy`, inline `aws_iam_role_policy`, role/policy attachments, managed policy ARNs, resource-reference resolution |
+| **CloudFormation parser** | JSON and YAML templates with `AWS::IAM::Role`, `AWS::IAM::Policy`, `AWS::IAM::RolePolicy`, `AWS::IAM::ManagedPolicy`; basic `Ref`/`GetAtt` resolution |
+| **OIDC claim model** | GitHub `sub` formats (`ref:refs/heads/...`, `tags`, `environment`, `pull_request`), `aud`, condition operators (`StringEquals`, `StringLike`, ignore-case and `ForAnyValue`/`ForAllValues`/`IfExists` forms), wildcard-aware matching and glob intersection |
+| **Reachability graph** | repository → workflow → job → subject → role → policy, plus role → role `sts:AssumeRole` chains; Mermaid or JSON output |
+| **10 identity checks** | `TG-001` … `TG-010` (see [docs/checks.md](docs/checks.md)) with evidence and an explainable path for every finding |
+| **Least-privilege fixes** | Per-role unified diff of the trust policy (preserving non-GitHub statements) and job-level `id-token: write` permission guidance; review-only, never edits files |
+| **Reports** | Text, JSON (`trustgate.report/v1`), SARIF 2.1.0, Markdown, Mermaid |
+| **Optional evidence context** | Read-only `context` command fetches branches and environment protection rules via the GitHub API; `context.json` can also be written by hand |
+| **GitHub Action** | Composite action in [`action.yml`](action.yml) with SARIF output for code scanning |
+
+Findings are static identity-reachability leads, not proof of exploitability: TrustGate does not call AWS, does not evaluate SCPs or permission boundaries, and does not replace zizmor, Scorecard or a cloud CSPM. See [Limits and roadmap](#limits-and-roadmap).
+
+---
+
+## Quick start
+
+Requires Go **1.27.5+**. The only direct dependencies are HashiCorp HCL and `yaml.v3`.
+
+```sh
+# Build from source
+git clone https://github.com/Amirhosseing/trustgate.git
+cd trustgate
+go build -o bin/trustgate ./cmd/trustgate
+
+# Offline self-test: all 10 checks on synthetic fixtures + a benign fixture
+./bin/trustgate doctor
+
+# Audit one of the included vulnerable examples
+./bin/trustgate scan examples/fork-pr-admin --repo acme/payments \
+  --context examples/fork-pr-admin/context.json
+
+# Explain a finding (IDs are deterministic; TG-003-f122fe59 is this example's pull_request_target finding)
+./bin/trustgate explain TG-003-f122fe59 --root examples/fork-pr-admin \
+  --repo acme/payments --context examples/fork-pr-admin/context.json
+
+# Generate reviewable least-privilege changes
+./bin/trustgate fix examples/wildcard-sub --repo acme/payments \
+  --context examples/wildcard-sub/context.json
+
+# Print the reachability graph
+./bin/trustgate graph examples/cross-account-chain --repo acme/payments \
+  --context examples/cross-account-chain/context.json
+```
+
+Prebuilt binaries for Linux, macOS and Windows (amd64/arm64) are attached to each [GitHub Release](https://github.com/Amirhosseing/trustgate/releases), with `checksums.txt`.
+
+You can also run `go install github.com/Amirhosseing/trustgate/cmd/trustgate@latest`.
+
+For your own repository:
+
+```sh
+cd /path/to/your/repo
+trustgate scan . --repo OWNER/REPO
+```
+
+`--repo` (or a GitHub `origin` remote at the scan root, or a context file) is needed so OIDC subjects use the real `repo:OWNER/REPO:...` prefix. If the owner/name cannot be inferred, TrustGate warns and uses the directory name, so trust policies will not match.
+
+---
+
+## Commands
+
+```text
+trustgate scan [flags] [path]         Audit workflows + Terraform/CloudFormation IAM (default path: .)
+trustgate explain <finding-id> [flags] Explain a finding's identity path and evidence
+trustgate graph [flags] [path]        Print the workflow -> subject -> role graph (mermaid | json)
+trustgate fix [flags] [path]          Least-privilege trust-policy diffs and permission guidance (md | json)
+trustgate context --repo OWNER/REPO   Read branches + environment protection from GitHub API into context.json
+trustgate checks [--json]             List TG-001 .. TG-010
+trustgate doctor                      Offline self-test (all 10 checks, synthetic fixtures, no network)
+trustgate version [--json]            Print version
+```
+
+Common flags for `scan`, `explain`, `graph`, `fix`:
+
+| Flag | Purpose |
+|---|---|
+| `--repo OWNER/REPO` | Repository identity for OIDC subjects (else context, else `origin` remote at the scan root, else a warning) |
+| `--context FILE` | Evidence JSON from `trustgate context` (branches, environment protection, role accounts) |
+| `--now RFC3339` | Fixed timestamp for deterministic reports and tests |
+| `--root PATH` | (`explain` only) scan root; other commands take an optional positional path |
+
+`scan` flags:
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--out FORMAT` | `text` | `text`, `json`, `sarif`, `md`, `mermaid` |
+| `--output FILE` | stdout | Write report to a file |
+| `--fail-on LEVEL` | `high` | `critical`, `high`, `medium`, `low`, `none` |
+
+Exit codes: `0` success or no finding at/above `--fail-on`, `1` error, `2` findings at/above threshold. Flags may appear before or after the path.
+
+JSON reports use schema `trustgate.report/v1`; context files use `trustgate.context/v1`. Finding IDs are deterministic (`TG-00N-<8 hex>` from the rule and finding key).
+
+### Example output
+
+```text
+TrustGate 0.1.0 — CI-to-cloud identity trust audit
+Repository: acme/payments (default branch: main)
+Context: provided
+Summary: workflows=1 jobs=1 oidc_jobs=1 roles=1 oidc_reachable_roles=1 reachability_paths=1 findings=2 (critical=2 high=0 medium=0 low=0)
+
+Findings:
+  [CRITICAL] TG-003-f122fe59  Fork pull request can assume a cloud role
+    pull_request_target job deploy-preview in .github/workflows/pr.yml can obtain a subject that role arn:aws:iam::111122223333:role/pr-admin trusts (repo:acme/payments:pull_request)
+    Path: repo:acme/payments -> workflow:.github/workflows/pr.yml -> job:deploy-preview -> subject:repo:acme/payments:pull_request (pull_request_target) -> role:arn:aws:iam::111122223333:role/pr-admin (trust statement #1)
+    Evidence: trigger: pull_request_target
+    Evidence: matched subject: repo:acme/payments:pull_request (pull_request_target)
+    Evidence: audience: sts.amazonaws.com
+    Evidence: role: arn:aws:iam::111122223333:role/pr-admin
+    Evidence: trust statement #1
+    Recommendation: Do not combine pull_request_target with OIDC role assumption. ...
+```
+
+---
+
+## Checks
+
+| ID | Default severity | Title | What triggers it |
+|---|---|---|---|
+| [`TG-001`](docs/checks.md#tg-001) | high | Wildcard OIDC subject in role trust policy | No `sub` condition, wildcard `sub` (e.g. `repo:org/*`), or wildcard principal with web-identity action |
+| [`TG-002`](docs/checks.md#tg-002) | medium | Missing or misconfigured OIDC audience condition | No positive `aud` condition, wildcard `aud`, or `aud` that does not allow `sts.amazonaws.com` and is not used by a reachable custom-audience job |
+| [`TG-003`](docs/checks.md#tg-003) | critical / high | Fork pull request can assume a cloud role | PR job (`pull_request_target` → critical, `pull_request` → high) with OIDC write + role assumption matching a `pull_request` subject |
+| [`TG-004`](docs/checks.md#tg-004) | low | id-token: write granted without OIDC role assumption | Job with effective `id-token: write` and no recognized OIDC step (reusable-workflow calls are skipped with a warning) |
+| [`TG-005`](docs/checks.md#tg-005) | medium / high | Over-broad role policy permissions | Attached policy with wildcard actions/resources (excluding full-admin statements reported by `TG-010`); known broad managed policies such as `PowerUserAccess` and `IAMFullAccess` |
+| [`TG-006`](docs/checks.md#tg-006) | high / critical | CI-reachable role can chain to another role | OIDC-reachable role's identity policy allows `sts:AssumeRole` and the target trust permits the source role; critical if a chain reaches an administrator role |
+| [`TG-007`](docs/checks.md#tg-007) | medium | Cross-account trust relationship | Trust principal (AWS/federated ARN) belongs to an account other than the role's resolved account |
+| [`TG-008`](docs/checks.md#tg-008) | high | OIDC role trusts an unprotected environment | Reachable environment subject where context reports the environment has no protection rules or deployment branch policy |
+| [`TG-009`](docs/checks.md#tg-009) | low | Stale trust to a branch that no longer exists | Trust `sub` references `refs/heads/<branch>` (or a pattern) not present in the known branch list |
+| [`TG-010`](docs/checks.md#tg-010) | high / critical | Administrator policy attached to role | `AdministratorAccess` or an Allow statement with `Action: *` and `Resource: *`; critical when the role is OIDC-reachable |
+
+Full trigger logic, evidence, false-positive notes and recommendations are in [docs/checks.md](docs/checks.md).
+
+---
+
+## Examples
+
+Three intentionally vulnerable, self-contained examples live in [`examples/`](examples/):
+
+| Example | Scenario | Expected findings |
+|---|---|---|
+| [`fork-pr-admin`](examples/fork-pr-admin/) | `pull_request_target` + `id-token: write` can assume an administrator role trusted for `pull_request` | `TG-003` critical, `TG-010` critical |
+| [`wildcard-sub`](examples/wildcard-sub/) | Push deploy with `StringLike repo:acme/payments:*`, missing `aud`, `s3:*`, unused `id-token` job, unprotected `prod` environment | `TG-001` high, `TG-002` medium, `TG-004` low, `TG-005` medium, `TG-008` high |
+| [`cross-account-chain`](examples/cross-account-chain/) | CI role in account `111122223333` assumes `prod-admin` in `222233334444` with `AdministratorAccess` | `TG-006` critical, `TG-007` medium, `TG-010` high |
+
+Every example includes its own `context.json`, expected-findings README and a fix/graph walkthrough. CI asserts these exact counts on every push.
+
+---
+
+## Evidence context: branches and environment protection
+
+Branches and GitHub environment protection rules are not stored in repository files. Two checks depend on that evidence:
+
+- `TG-008` (unprotected environment) runs only when environment data is present.
+- `TG-009` (stale branch trust) runs only when a branch list is available.
+
+When the evidence is unavailable, the checks are **skipped with a warning** instead of guessing.
+
+Create a context file with the read-only `context` command:
+
+```sh
+# Optional: set GITHUB_TOKEN or GH_TOKEN for private repositories / higher rate limits.
+# Only GET requests are made to the GitHub API; the token is never written to the file.
+trustgate context --repo OWNER/REPO --output context.json
+trustgate scan . --context context.json
+```
+
+The fetcher reads repository metadata, branches and environments, then marks an environment protected when it has any protection rule or a deployment branch policy. `scan` itself never touches the network. If no context is supplied, TrustGate can still read branches from a local git clone **only when the scan root itself is the repository top level** (never from an unrelated parent repository).
+
+Context schema (`trustgate.context/v1`):
+
+```json
+{
+  "schema": "trustgate.context/v1",
+  "repository": "acme/payments",
+  "default_branch": "main",
+  "branches": ["main", "release/v1"],
+  "branches_collected": true,
+  "environments": {
+    "prod": {"protected": true, "rules": ["required_reviewers"]}
+  },
+  "environments_collected": true,
+  "role_accounts": {
+    "prod-admin": "222233334444"
+  },
+  "fetched_at": "2026-12-17T00:00:00Z"
+}
+```
+
+`role_accounts` supplies AWS account IDs for roles whose account cannot be inferred from a GitHub OIDC provider ARN in the same trust policy or from a workflow `role-to-assume` ARN. See [docs/context.md](docs/context.md) for details and token guidance.
+
+---
+
+## Least-privilege fixes
+
+`trustgate fix` (or `trustgate fix --out json`) emits review-only suggestions for every role reachable from a workflow:
+
+- **Trust-policy unified diff** — keeps non-GitHub statements (for example EC2 service principals), removes broad GitHub web-identity statements, and adds `StringEquals` statements for exact reachable subjects plus `aud` = the job's audience. If a subject pattern still contains a wildcard (for example from unfiltered `push` triggers), it is emitted with `StringLike` and a note to narrow triggers/context; TrustGate never hides that remaining wildcard.
+- **Workflow permission guidance** — grants `id-token: write` at job level only for jobs that actually assume a role, removes it from jobs without an OIDC step, and flags top-level `id-token: write`.
+
+TrustGate never edits repository files. Apply suggestions through a pull request and re-run `trustgate scan`.
+
+---
+
+## GitHub Action
+
+```yaml
+name: trustgate
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+  security-events: write   # for upload-sarif
+
+jobs:
+  trustgate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: TrustGate scan
+        uses: Amirhosseing/trustgate@v0.1.0
+        with:
+          path: .
+          out: sarif
+          output: trustgate.sarif
+          fail-on: high
+          # repo: ${{ github.repository }}
+          # context: context.json
+
+      - name: Upload SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trustgate.sarif
+```
+
+The composite action sets up Go, builds TrustGate from the tagged action source, and runs an offline scan in your workspace. It does not need cloud credentials. If you want `TG-008`/`TG-009`, generate `context.json` in an earlier step with `GITHUB_TOKEN` and pass `context:`.
+
+---
+
+## What TrustGate does not replace
+
+- **zizmor / actionlint / Scorecard** — workflow hygiene, injection and supply-chain linters. TrustGate consumes workflow permissions and OIDC steps but focuses on the identity path into cloud IAM.
+- **AWS IAM Access Analyzer / CSPM** — TrustGate models only a subset of AWS policy semantics needed for reachability. It does not simulate SCPs, permission boundaries, session policies, resource policies or conditions other than OIDC `sub`/`aud`.
+- **Runtime / live cloud inventory** — no AWS API calls, no drift detection yet. Terraform/CloudFormation files are the source of truth.
+- **Exploit verification** — findings are static reachability leads to review with the account owner. No tokens are requested and no cloud API is called.
+
+---
+
+## Architecture
+
+```text
+.github/workflows/*.yml         Terraform *.tf            CloudFormation *.json/*.yaml
+        │                             │                              │
+        ▼                             ▼                              ▼
+  GitHub parser                 HCL parser                    CFN parser
+  triggers, jobs,               roles, trust/policies,        roles, trust/policies,
+  permissions, OIDC steps       data.aws_iam_policy_document  inline/managed policies
+        │                             │                              │
+        └─────────────────────────────┼──────────────────────────────┘
+                                      ▼
+                              normalized model
+               workflows/jobs/subjects + roles/trust/policies/attachments
+                                      │
+           ┌──────────────────────────┼──────────────────────────┐
+           ▼                          ▼                          ▼
+   OIDC subject/audience     reachability graph          role-chain edges
+   glob matching             job → subject → role → policy  sts:AssumeRole
+           │                          │                          │
+           └──────────────────────────┼──────────────────────────┘
+                                      ▼
+                         TG-001 … TG-010 findings (path + evidence)
+                                      │
+             ┌────────────────────────┼────────────────────────┐
+             ▼                        ▼                        ▼
+      fix generator            text/JSON/SARIF/MD         Mermaid graph
+  trust-policy diff +          reports + explain
+  permissions guidance
+```
+
+Repository layout:
+
+```text
+trustgate/
+├── cmd/trustgate/                 # CLI, flags, exit codes
+├── internal/
+│   ├── model/                     # normalized facts + IAM policy parser
+│   ├── parse/github/              # GitHub Actions workflows
+│   ├── parse/terraform/           # HCL + data.aws_iam_policy_document subset
+│   ├── parse/cloudformation/      # JSON/YAML IAM templates
+│   ├── oidc/                      # claims, operators, glob matching, subjects
+│   ├── graph/                     # reachability, account resolution, role chains
+│   ├── checks/                    # TG-001 .. TG-010 + finding metadata
+│   ├── fix/                       # least-privilege generator + unified diff
+│   ├── report/                    # text, JSON, SARIF, Markdown, Mermaid
+│   ├── scancontext/               # context file + read-only GitHub context fetcher
+│   ├── scan/                      # offline pipeline orchestration
+│   ├── selftest/                  # doctor fixtures
+│   └── version/
+├── examples/                      # fork-pr-admin, wildcard-sub, cross-account-chain
+├── docs/                          # checks, context, architecture, threat model
+├── action.yml
+└── scripts/build-release.sh
+```
+
+More detail in [docs/architecture.md](docs/architecture.md) and the parser/CI trust assumptions in [docs/threat-model.md](docs/threat-model.md).
+
+---
+
+## Limits and roadmap
+
+**Current limits (v0.1.0)**
+
+- GitHub Actions and AWS IAM (GitHub OIDC provider) only. GitLab CI, GCP Workload Identity Federation, Azure federated credentials and Vault JWT auth are not implemented.
+- Offline IaC only: Terraform `.tf` and CloudFormation; no live AWS import, no drift detection, no Terraform state, no modules.
+- Terraform supports literal values, `jsonencode`, heredocs, resource references and a common subset of `data.aws_iam_policy_document`; variables/locals/expressions that cannot be evaluated offline are warned about or produce `TrustError` on the role. `.tf.json` is not parsed.
+- CloudFormation intrinsic functions are only partially resolved (`Ref`, `Fn::GetAtt` in role lists); `Fn::Sub` policy documents are not evaluated.
+- Workflow job `if:` conditions, path filters and repository rulesets/required reviewers are not modeled; reusable-workflow callees are not resolved; expressions such as `${{ vars.ROLE }}` are not evaluated (warned).
+- AWS managed policies are treated as opaque except for known names (`AdministratorAccess`, `PowerUserAccess`, `IAMFullAccess`).
+- Account resolution uses context, workflow ARNs or OIDC provider ARNs; a role with none of those has an unknown account and cross-account checks are skipped for it.
+- Non-GitHub OIDC providers, `NotAction`/`NotResource` and negated conditions are not modeled as allow paths; findings are reachability leads, not an IAM policy simulator.
+
+**Planned**
+
+- GitLab CI and GCP/Azure/Vault OIDC providers.
+- Live read-only AWS import and drift detection.
+- SCP/permission-boundary reasoning and privilege-escalation paths.
+- OPA/Rego policy pack, autofix pull requests with signed evidence, policy packs (SLSA, golden paths).
+- Additional Terraform/CloudFormation coverage and reusable-workflow resolution.
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Agent Security Stack
+
+TrustGate is the **CI-to-cloud identity trust** layer of a seven-project open-source stack for securing AI agents and MCP:
+
+| Layer | Project | Purpose |
+|---|---|---|
+| Prevent | [preflight](https://github.com/Amirhosseing/preflight) | Runtime-aware configuration preflight for self-hosted security stacks |
+| Prevent | [agent-preflight](https://github.com/Amirhosseing/agent-preflight) | Offline, zero-execution preflight for AI coding agents and MCP configuration |
+| **Prevent (CI→cloud identity)** | **[trustgate](https://github.com/Amirhosseing/trustgate)** | **Map CI workflow OIDC trust into AWS roles, find privilege paths and generate least-privilege fixes** |
+| Detect | [preflight-detect](https://github.com/Amirhosseing/preflight-detect) | Testable detections, fixture replay and SIEM conversion for agent/MCP telemetry |
+| Map identity | [agent-identity-graph](https://github.com/Amirhosseing/agent-identity-graph) | Blast-radius paths from agents to credentials, roles and resources |
+| Respond | [agentir](https://github.com/Amirhosseing/agentir) | Offline DFIR, evidence vault and timeline reconstruction for coding agents |
+| External ASM | [mcpmap](https://github.com/Amirhosseing/mcpmap) | Authorized, passive-first discovery of external MCP, A2A and OAuth endpoints |
+
+Portfolio hub: [@Amirhosseing](https://github.com/Amirhosseing)
+
+---
+
+## Contributing & security
+
+Contributions are welcome: additional OIDC providers, Terraform/CloudFormation coverage, checks with positive and benign tests, SARIF/Markdown improvements and docs. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+For vulnerability reports, follow [SECURITY.md](SECURITY.md) and include a reproduction with synthetic files only. Never include real workflow secrets, cloud account data or credentials in issues, fixtures or pull requests.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

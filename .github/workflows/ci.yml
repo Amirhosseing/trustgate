@@ -1,0 +1,101 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Tests (synthetic fixtures and local httptest servers only)
+        run: go test ./...
+      - name: Offline doctor self-test (10/10 checks, benign fixture zero findings)
+        run: go run ./cmd/trustgate doctor
+
+  examples-demo:
+    name: offline examples demo (no network, no cloud credentials)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Build
+        run: go build -o bin/trustgate ./cmd/trustgate
+      - name: Scan the three vulnerable examples
+        run: |
+          set -euo pipefail
+          for ex in fork-pr-admin wildcard-sub cross-account-chain; do
+            ./bin/trustgate scan "examples/$ex" --repo acme/payments --context "examples/$ex/context.json" \
+              --out json --output "$ex.json" --fail-on none --now 2026-12-17T00:00:00Z
+          done
+      - name: Assert expected findings and no warnings
+        run: |
+          python3 - <<'PY'
+          import json
+          expected = {
+              'fork-pr-admin': {('TG-003', 'critical'), ('TG-010', 'critical')},
+              'wildcard-sub': {('TG-001', 'high'), ('TG-002', 'medium'), ('TG-004', 'low'), ('TG-005', 'medium'), ('TG-008', 'high')},
+              'cross-account-chain': {('TG-006', 'critical'), ('TG-007', 'medium'), ('TG-010', 'high')},
+          }
+          for name, want in expected.items():
+              r = json.load(open(name + '.json'))
+              assert r['schema'] == 'trustgate.report/v1', name
+              got = {(f['rule_id'], f['severity']) for f in r['findings']}
+              assert got == want, (name, got, want)
+              assert not r.get('warnings'), (name, r.get('warnings'))
+              assert r['summary']['findings'] == len(want), (name, r['summary'])
+              assert all(f.get('path') and f.get('evidence') for f in r['findings']), name
+              print(name, 'ok:', sorted(got))
+          PY
+      - name: Generate reports, fix plan, graph and explanation
+        run: |
+          set -euo pipefail
+          ./bin/trustgate scan examples/wildcard-sub --repo acme/payments --context examples/wildcard-sub/context.json \
+            --out md --output wildcard-sub.md --fail-on none --now 2026-12-17T00:00:00Z
+          ./bin/trustgate scan examples/fork-pr-admin --repo acme/payments --context examples/fork-pr-admin/context.json \
+            --out sarif --output fork-pr.sarif --fail-on none --now 2026-12-17T00:00:00Z
+          ./bin/trustgate fix examples/wildcard-sub --repo acme/payments --context examples/wildcard-sub/context.json \
+            --output fix.md
+          ./bin/trustgate graph examples/cross-account-chain --repo acme/payments --context examples/cross-account-chain/context.json \
+            --out mermaid --output graph.mmd
+          id=$(python3 -c "import json; print(json.load(open('wildcard-sub.json'))['findings'][0]['id'])")
+          ./bin/trustgate explain "$id" --root examples/wildcard-sub --repo acme/payments \
+            --context examples/wildcard-sub/context.json > explain.txt
+          grep -q 'Finding: ' explain.txt
+          grep -q 'Path:' explain.txt
+          grep -q 'Evidence:' explain.txt
+          grep -q '```diff' fix.md
+          grep -q 'flowchart LR' graph.mmd
+          python3 -c "import json; d=json.load(open('fork-pr.sarif')); assert d['version']=='2.1.0' and len(d['runs'][0]['results'])==2; print('sarif ok')"
+      - name: Upload reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: trustgate-examples-demo
+          path: |
+            fork-pr-admin.json
+            wildcard-sub.json
+            cross-account-chain.json
+            fork-pr.sarif
+            wildcard-sub.md
+            fix.md
+            graph.mmd
+            explain.txt

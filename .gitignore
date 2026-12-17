@@ -1,0 +1,23 @@
+# Build outputs
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Local reports, generated context and engagement data must never be committed
+/context.json
+/trustgate.sarif
+/trustgate-report.*
+/report.*
+/fix.md
+/graph.mmd
+/explain.txt
+*.local.json
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
