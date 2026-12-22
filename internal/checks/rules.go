@@ -28,6 +28,10 @@ type Finding struct {
 	Path           []string `json:"path,omitempty"`
 	Recommendation string   `json:"recommendation"`
 	Tags           []string `json:"tags,omitempty"`
+	// Baseline is true when --baseline matched this finding in the previous report.
+	Baseline bool `json:"baseline,omitempty"`
+	// Status is "new" or "existing" when a baseline was applied.
+	Status string `json:"status,omitempty"`
 }
 
 // Severities in display order.

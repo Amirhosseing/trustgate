@@ -108,6 +108,73 @@ func TestRunWithContext(t *testing.T) {
 	}
 }
 
+func TestRunResolvesReusableWorkflowFindings(t *testing.T) {
+	root := t.TempDir()
+	writeScanFile(t, root, ".github/workflows/caller.yml", `name: caller
+on:
+  pull_request_target:
+jobs:
+  deploy:
+    uses: ./.github/workflows/reusable.yml
+    permissions:
+      id-token: write
+      contents: read
+`)
+	writeScanFile(t, root, ".github/workflows/reusable.yml", `on:
+  workflow_call:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: creds
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/pr-role
+`)
+	writeScanFile(t, root, "infra/main.tf", `resource "aws_iam_role" "pr" {
+  name = "pr-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:acme/payments:pull_request"
+        }
+      }
+    }]
+  })
+}
+`)
+	ctx := &scancontext.Context{
+		Schema: scancontext.SchemaV1, Repository: "acme/payments", DefaultBranch: "main",
+		Branches: []string{"main"}, BranchesCollected: true,
+		Environments: map[string]scancontext.EnvironmentInfo{}, EnvironmentsCollected: true,
+	}
+	res, err := Run(Options{Root: root, Context: ctx, Version: "test", GeneratedAt: "2026-12-17T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Report.Findings) != 1 {
+		t.Fatalf("findings = %+v", res.Report.Findings)
+	}
+	f := res.Report.Findings[0]
+	if f.RuleID != "TG-003" || f.Severity != "critical" || f.Workflow != ".github/workflows/caller.yml" || f.Job != "deploy" {
+		t.Errorf("finding = %+v", f)
+	}
+	if f.RoleARN != "arn:aws:iam::111122223333:role/pr-role" {
+		t.Errorf("role arn = %q", f.RoleARN)
+	}
+	if len(res.Report.Warnings) != 0 {
+		t.Errorf("unexpected warnings = %v", res.Report.Warnings)
+	}
+}
+
 func TestRunWithoutContextWarnsAndUsesLocalDefaults(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "fixture-repo")
 	if err := os.MkdirAll(root, 0o755); err != nil {

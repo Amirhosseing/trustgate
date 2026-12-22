@@ -29,6 +29,8 @@ type Summary struct {
 	Roles              int `json:"roles"`
 	OIDCReachableRoles int `json:"oidc_reachable_roles"`
 	Findings           int `json:"findings"`
+	NewFindings        int `json:"new_findings"`
+	ExistingFindings   int `json:"existing_findings"`
 	Critical           int `json:"critical"`
 	High               int `json:"high"`
 	Medium             int `json:"medium"`
@@ -37,6 +39,13 @@ type Summary struct {
 	ReachabilityPaths  int `json:"reachability_paths"`
 	AssumeRoleEdges    int `json:"assume_role_edges"`
 	UnresolvedRoleRefs int `json:"unresolved_role_refs"`
+}
+
+// BaselineInfo describes how a scan compared against a baseline report.
+type BaselineInfo struct {
+	New           int `json:"new"`
+	Existing      int `json:"existing"`
+	BaselineTotal int `json:"baseline_total"`
 }
 
 // ScanReport is the stable JSON schema for a scan.
@@ -53,6 +62,7 @@ type ScanReport struct {
 	UnresolvedRoles []graph.UnresolvedRole `json:"unresolved_roles,omitempty"`
 	Warnings        []string               `json:"warnings,omitempty"`
 	ContextUsed     bool                   `json:"context_used"`
+	Baseline        *BaselineInfo          `json:"baseline,omitempty"`
 }
 
 // BuildOptions configures report construction.
@@ -93,6 +103,7 @@ func Build(opts BuildOptions) ScanReport {
 		Workflows:          len(opts.Model.Workflows),
 		Roles:              len(opts.Model.Roles),
 		Findings:           len(opts.Findings),
+		NewFindings:        len(opts.Findings),
 		ReachabilityPaths:  len(opts.Graph.Reach),
 		AssumeRoleEdges:    len(opts.Graph.Assume),
 		UnresolvedRoleRefs: len(opts.Graph.Unresolved),
@@ -161,16 +172,28 @@ func RenderText(r ScanReport) string {
 		ctx = "provided"
 	}
 	fmt.Fprintf(&b, "Context: %s\n", ctx)
-	fmt.Fprintf(&b, "Summary: workflows=%d jobs=%d oidc_jobs=%d roles=%d oidc_reachable_roles=%d reachability_paths=%d findings=%d (critical=%d high=%d medium=%d low=%d)\n",
+	fmt.Fprintf(&b, "Summary: workflows=%d jobs=%d oidc_jobs=%d roles=%d oidc_reachable_roles=%d reachability_paths=%d findings=%d new=%d existing=%d (critical=%d high=%d medium=%d low=%d)\n",
 		r.Summary.Workflows, r.Summary.Jobs, r.Summary.OIDCJobs, r.Summary.Roles, r.Summary.OIDCReachableRoles,
-		r.Summary.ReachabilityPaths, r.Summary.Findings, r.Summary.Critical, r.Summary.High, r.Summary.Medium, r.Summary.Low)
+		r.Summary.ReachabilityPaths, r.Summary.Findings, r.Summary.NewFindings, r.Summary.ExistingFindings,
+		r.Summary.Critical, r.Summary.High, r.Summary.Medium, r.Summary.Low)
+	if r.Baseline != nil {
+		fmt.Fprintf(&b, "Baseline: applied (baseline findings=%d, new=%d, existing=%d; existing findings do not fail the scan)\n",
+			r.Baseline.BaselineTotal, r.Baseline.New, r.Baseline.Existing)
+	}
 	b.WriteString("\n")
 	if len(r.Findings) == 0 {
 		b.WriteString("No findings.\n")
 	} else {
 		b.WriteString("Findings:\n")
 		for _, f := range r.Findings {
-			fmt.Fprintf(&b, "  [%s] %s  %s\n", strings.ToUpper(f.Severity), f.ID, f.Title)
+			status := ""
+			switch {
+			case f.Baseline:
+				status = "[BASELINE] "
+			case f.Status == "new":
+				status = "[NEW] "
+			}
+			fmt.Fprintf(&b, "  [%s] %s%s  %s\n", strings.ToUpper(f.Severity), status, f.ID, f.Title)
 			fmt.Fprintf(&b, "    %s\n", f.Message)
 			if len(f.Path) > 0 {
 				fmt.Fprintf(&b, "    Path: %s\n", strings.Join(f.Path, " -> "))
@@ -205,8 +228,9 @@ func RenderMarkdown(r ScanReport) string {
 	if len(r.Findings) == 0 {
 		b.WriteString("**No findings.**\n\n")
 	} else {
-		fmt.Fprintf(&b, "**%d finding(s):** %d critical, %d high, %d medium, %d low\n\n",
-			r.Summary.Findings, r.Summary.Critical, r.Summary.High, r.Summary.Medium, r.Summary.Low)
+		fmt.Fprintf(&b, "**%d finding(s):** %d critical, %d high, %d medium, %d low (%d new, %d existing in baseline)\n\n",
+			r.Summary.Findings, r.Summary.Critical, r.Summary.High, r.Summary.Medium, r.Summary.Low,
+			r.Summary.NewFindings, r.Summary.ExistingFindings)
 	}
 	b.WriteString("| Field | Value |\n|---|---|\n")
 	fmt.Fprintf(&b, "| Repository | `%s` |\n", r.Repository.FullName())
@@ -222,6 +246,11 @@ func RenderMarkdown(r ScanReport) string {
 		b.WriteString("## Findings\n\n")
 		for _, f := range r.Findings {
 			fmt.Fprintf(&b, "### %s — %s (`%s`)\n\n", strings.ToUpper(f.Severity), f.Title, f.ID)
+			if f.Baseline {
+				b.WriteString("_Existing in baseline (does not fail the scan)._\n\n")
+			} else if f.Status == "new" {
+				b.WriteString("_New finding (not present in baseline)._\n\n")
+			}
 			fmt.Fprintf(&b, "%s\n\n", f.Message)
 			if len(f.Path) > 0 {
 				fmt.Fprintf(&b, "**Path:** `%s`\n\n", strings.Join(f.Path, "` → `"))

@@ -248,6 +248,206 @@ func TestScanFormatsAndThresholds(t *testing.T) {
 	}
 }
 
+func TestScanBaseline(t *testing.T) {
+	root, ctxPath := setupFixture(t)
+	tmp := t.TempDir()
+	basePath := filepath.Join(tmp, "baseline.json")
+	code, _, errOut := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--out", "json", "--output", basePath, "--fail-on", "none", "--now", "2026-12-17T00:00:00Z")
+	if code != 0 {
+		t.Fatalf("baseline scan code=%d stderr=%q", code, errOut)
+	}
+	baseSARIFPath := filepath.Join(tmp, "baseline.sarif")
+	if code, _, errOut := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--out", "sarif", "--output", baseSARIFPath, "--fail-on", "none"); code != 0 {
+		t.Fatalf("baseline sarif code=%d stderr=%q", code, errOut)
+	}
+
+	// Without baseline, high finding fails the scan.
+	if code, _, _ := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--fail-on", "high"); code != 2 {
+		t.Fatalf("scan without baseline code=%d, want 2", code)
+	}
+	// All findings already in baseline: exit 0 and JSON/text report new/existing counts.
+	code, out, errOut := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--out", "json", "--baseline", basePath, "--now", "2026-12-17T00:00:00Z")
+	if code != 0 {
+		t.Fatalf("scan with baseline code=%d stderr=%q", code, errOut)
+	}
+	type baselineReport struct {
+		Summary struct {
+			Findings         int `json:"findings"`
+			NewFindings      int `json:"new_findings"`
+			ExistingFindings int `json:"existing_findings"`
+		} `json:"summary"`
+		Baseline *struct {
+			New           int `json:"new"`
+			Existing      int `json:"existing"`
+			BaselineTotal int `json:"baseline_total"`
+		} `json:"baseline"`
+		Findings []struct {
+			ID       string `json:"id"`
+			RuleID   string `json:"rule_id"`
+			Baseline bool   `json:"baseline"`
+			Status   string `json:"status"`
+		} `json:"findings"`
+	}
+	var rep baselineReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("baseline JSON invalid: %v\n%s", err, out)
+	}
+	if rep.Summary.Findings != 2 || rep.Summary.NewFindings != 0 || rep.Summary.ExistingFindings != 2 {
+		t.Errorf("baseline summary = %+v", rep.Summary)
+	}
+	if rep.Baseline == nil || rep.Baseline.New != 0 || rep.Baseline.Existing != 2 || rep.Baseline.BaselineTotal != 2 {
+		t.Errorf("baseline info = %+v", rep.Baseline)
+	}
+	if len(rep.Findings) != 2 {
+		t.Fatalf("findings = %+v", rep.Findings)
+	}
+	for _, f := range rep.Findings {
+		if !f.Baseline || f.Status != "existing" {
+			t.Errorf("finding should be marked existing: %+v", f)
+		}
+	}
+
+	code, text, _ := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--baseline", basePath)
+	if code != 0 {
+		t.Fatalf("text baseline scan code=%d", code)
+	}
+	for _, want := range []string{"new=0 existing=2", "Baseline: applied", "[BASELINE] TG-001", "existing findings do not fail the scan"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text report missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "[NEW]") {
+		t.Errorf("text report should not mark baseline findings as new:\n%s", text)
+	}
+
+	// Build filtered baselines from the original report.
+	raw, err := os.ReadFile(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var full map[string]any
+	if err := json.Unmarshal(raw, &full); err != nil {
+		t.Fatal(err)
+	}
+	allFindings, _ := full["findings"].([]any)
+	filtered := func(keepRule string) string {
+		copyMap := map[string]any{}
+		for k, v := range full {
+			copyMap[k] = v
+		}
+		var kept []any
+		for _, item := range allFindings {
+			m, _ := item.(map[string]any)
+			if m["rule_id"] == keepRule {
+				kept = append(kept, item)
+			}
+		}
+		copyMap["findings"] = kept
+		b, err := json.Marshal(copyMap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(tmp, "keep-"+keepRule+".json")
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	keepTG001 := filtered("TG-001") // TG-002 (medium) is new
+	keepTG002 := filtered("TG-002") // TG-001 (high) is new
+
+	// New finding below threshold => exit 0; counters show 1 new / 1 existing.
+	code, out, _ = runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--out", "json", "--baseline", keepTG001, "--fail-on", "high")
+	if code != 0 {
+		t.Fatalf("partial baseline below threshold code=%d want 0", code)
+	}
+	var partial baselineReport
+	if err := json.Unmarshal([]byte(out), &partial); err != nil {
+		t.Fatal(err)
+	}
+	if partial.Summary.NewFindings != 1 || partial.Summary.ExistingFindings != 1 || partial.Baseline == nil || partial.Baseline.New != 1 || partial.Baseline.Existing != 1 || partial.Baseline.BaselineTotal != 1 {
+		t.Errorf("partial baseline summary=%+v baseline=%+v", partial.Summary, partial.Baseline)
+	}
+	for _, f := range partial.Findings {
+		if f.RuleID == "TG-002" && (f.Baseline || f.Status != "new") {
+			t.Errorf("TG-002 should be new: %+v", f)
+		}
+		if f.RuleID == "TG-001" && (!f.Baseline || f.Status != "existing") {
+			t.Errorf("TG-001 should be existing: %+v", f)
+		}
+	}
+	// New medium finding fails at --fail-on medium.
+	if code, _, _ := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--baseline", keepTG001, "--fail-on", "medium"); code != 2 {
+		t.Errorf("new finding at threshold code=%d want 2", code)
+	}
+	code, text, _ = runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--baseline", keepTG001, "--fail-on", "high")
+	if code != 0 || !strings.Contains(text, "[NEW] TG-002") || !strings.Contains(text, "[BASELINE] TG-001") {
+		t.Errorf("partial text report code=%d:\n%s", code, text)
+	}
+	// New high finding fails at default --fail-on high.
+	if code, _, _ := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--baseline", keepTG002, "--fail-on", "high"); code != 2 {
+		t.Errorf("new high finding code=%d want 2", code)
+	}
+
+	// SARIF keeps stable fingerprints across baseline/no-baseline scans.
+	sarifOut := filepath.Join(tmp, "baseline-scan.sarif")
+	if code, _, errOut := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--out", "sarif", "--output", sarifOut, "--baseline", basePath, "--fail-on", "none"); code != 0 {
+		t.Fatalf("sarif baseline code=%d stderr=%q", code, errOut)
+	}
+	type sarifDoc struct {
+		Runs []struct {
+			Results []struct {
+				RuleID              string            `json:"ruleId"`
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+				Properties          map[string]any    `json:"properties"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	readSARIF := func(path string) sarifDoc {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d sarifDoc
+		if err := json.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Runs) != 1 || len(d.Runs[0].Results) != 2 {
+			t.Fatalf("sarif results = %+v", d)
+		}
+		return d
+	}
+	plain := readSARIF(baseSARIFPath)
+	baselined := readSARIF(sarifOut)
+	for i := range plain.Runs[0].Results {
+		a, b := plain.Runs[0].Results[i], baselined.Runs[0].Results[i]
+		if a.RuleID != b.RuleID {
+			t.Errorf("result order mismatch: %s vs %s", a.RuleID, b.RuleID)
+		}
+		if a.PartialFingerprints["trustgateFindingId"] == "" || a.PartialFingerprints["trustgateFindingId"] != b.PartialFingerprints["trustgateFindingId"] {
+			t.Errorf("fingerprints not stable: %v vs %v", a.PartialFingerprints, b.PartialFingerprints)
+		}
+		if a.PartialFingerprints["trustgateFindingKey"] == "" || a.PartialFingerprints["trustgateFindingKey"] != b.PartialFingerprints["trustgateFindingKey"] {
+			t.Errorf("keys not stable: %v vs %v", a.PartialFingerprints, b.PartialFingerprints)
+		}
+		if b.Properties["status"] != "existing" || b.Properties["baseline"] != true {
+			t.Errorf("sarif baseline properties = %+v", b.Properties)
+		}
+	}
+
+	// Invalid/missing baseline is an error (exit 1).
+	badPath := filepath.Join(tmp, "bad.json")
+	if err := os.WriteFile(badPath, []byte(`{"schema":"wrong","findings":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--baseline", badPath); code != 1 || !strings.Contains(errOut, "load baseline") {
+		t.Errorf("invalid baseline code=%d stderr=%q", code, errOut)
+	}
+	if code, _, _ := runCLI("scan", root, "--repo", "acme/payments", "--context", ctxPath, "--baseline", filepath.Join(tmp, "nope.json")); code != 1 {
+		t.Errorf("missing baseline code=%d", code)
+	}
+}
+
 func TestGraphAndFixCommands(t *testing.T) {
 	root, ctxPath := setupFixture(t)
 	code, out, errOut := runCLI("graph", root, "--repo", "acme/payments", "--context", ctxPath, "--out", "json")

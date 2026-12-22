@@ -14,7 +14,7 @@ TrustGate is designed to run on untrusted repository content, including pull req
 
 | Input | Trust level | Handling |
 |---|---|---|
-| Workflow YAML, Terraform HCL, CloudFormation JSON/YAML | Untrusted repository content | Parsed as data with size limits. YAML alias expansion has a visit budget (200,000 nodes) and depth limit (64). HCL evaluation provides only `jsonencode`; variables/locals/functions other than that are unresolved and produce warnings or `TrustError`. No file/exec/env functions are available. CloudFormation and JSON are capped at 2 MiB; workflows at 1 MiB |
+| Workflow YAML, Terraform HCL, CloudFormation JSON/YAML | Untrusted repository content | Parsed as data with size limits. YAML alias expansion has a visit budget (200,000 nodes) and depth limit (64). HCL evaluation provides only `jsonencode`; top-level `variable` defaults and `locals` are evaluated as pure cty values (chained locals iteratively), while unsupported functions/resource-dependent expressions stay unresolved and produce warnings or `TrustError`. No file/exec/env functions are available. CloudFormation `Fn::Sub` performs bounded pure string substitution over parameter defaults, mappings and parsed resources; unresolved placeholders stay literal with a warning. CloudFormation and JSON are capped at 2 MiB; workflows at 1 MiB |
 | File names/paths | Untrusted | Used only as labels/source strings in reports; never executed or passed to a shell |
 | Git repository metadata | Semi-trusted local filesystem | Used only when the scan root is the git top level; fixed commands `git rev-parse`, `git remote get-url origin`, `git for-each-ref` with `GIT_TERMINAL_PROMPT=0`; no network; failures are ignored |
 | `--context` file | User-provided data | JSON parsed into typed structs; unknown fields ignored; schema validated when present; no execution |
@@ -25,7 +25,7 @@ TrustGate is designed to run on untrusted repository content, including pull req
 
 ### Malicious repository content causing code execution
 
-There is no execution of hooks, scripts, expressions or binaries from scanned files. Terraform evaluation is restricted to a sandboxed cty evaluation context with one pure function (`jsonencode`). HCL `file()`, `templatefile()`, `env()`, `run()` and provider functions are not registered and therefore fail closed (unresolved).
+There is no execution of hooks, scripts, expressions or binaries from scanned files. Terraform evaluation is restricted to a sandboxed cty evaluation context with one pure function (`jsonencode`); resolved `var`/`local` values are plain data. HCL `file()`, `templatefile()`, `env()`, `run()` and provider functions are not registered and therefore fail closed (unresolved). CloudFormation `Fn::Sub` never executes or evaluates expressions beyond the explicit, deterministic placeholder substitutions described in the README limits.
 
 ### Denial of service while parsing
 
@@ -45,7 +45,9 @@ There is no execution of hooks, scripts, expressions or binaries from scanned fi
 
 ### Parser confusion / false findings
 
-- Unknown or unsupported constructs produce explicit warnings or `TrustError` instead of silent guesses. Examples: `${{ vars.ROLE }}` in `role-to-assume`, `var.*` role names, CloudFormation `Fn::Sub` policy documents, unsupported `data.aws_iam_policy_document` features, reusable workflow callees.
+- Unknown or unsupported constructs produce explicit warnings or `TrustError` instead of silent guesses. Examples: `${{ vars.ROLE }}` in `role-to-assume`, Terraform variables without defaults or unsupported functions, CloudFormation unresolved `Fn::Sub` pseudo parameters and intrinsics other than `Ref`/`Fn::GetAtt`/`Fn::Sub`, unsupported `data.aws_iam_policy_document` features, cross-repository or missing reusable workflow callees.
+- Same-repository reusable workflows are resolved only from already-parsed local files; no network fetch or path traversal outside `.github/workflows/` is performed. Caller/callee permissions are modeled conservatively (caller must grant `id-token: write`; explicit callee permissions may only downgrade), and unresolved cross-repo calls are never assumed reachable.
+- `--baseline` reads a user-supplied JSON report; it is parsed into typed structs and matched by finding ID only. A malformed/wrong-schema report is an error (exit 1), never a silent suppression of findings.
 - Unresolved workflow role ARNs appear under `unresolved_roles` rather than being silently dropped.
 - Missing branch/environment evidence skips `TG-009`/`TG-008` with a warning instead of assuming safety or danger.
 - Findings are reachability leads; they are not proof of exploitability. Review paths and account context before making production changes.
@@ -60,7 +62,7 @@ There is no execution of hooks, scripts, expressions or binaries from scanned fi
 ### Supply chain / CI
 
 - `go.mod` has two direct dependencies (HashiCorp HCL and `gopkg.in/yaml.v3`) and a small transitive set; `go.sum` pins hashes.
-- CI uses `actions/checkout@v4` and `actions/setup-go@v5`; for high-assurance repositories pin third-party actions to full commit SHAs (including in `action.yml`).
+- Workflows and `action.yml` pin `actions/checkout`, `actions/setup-go` and `actions/upload-artifact` to full commit SHAs (with version comments); the README Action example pins checkout and `github/codeql-action/upload-sarif` to SHAs as well. Keep third-party action references SHA-pinned if you add more.
 - Release archives are built from tagged commits with `CGO_ENABLED=0`, version metadata injected via ldflags, and a `checksums.txt` file.
 - The composite action builds TrustGate from the action version referenced by `uses:`; pin to a tag or SHA you trust.
 
@@ -69,7 +71,8 @@ There is no execution of hooks, scripts, expressions or binaries from scanned fi
 - It does not validate whether your actual AWS account matches the IaC files, nor whether the OIDC provider exists or has the right client-ID/thumbprint configuration.
 - It does not simulate SCPs, permission boundaries, session policies, resource policies, `Deny` statements, `NotAction`/`NotResource` semantics, AWS condition keys other than GitHub `sub`/`aud`, or AWS managed policies beyond a small known-name list.
 - It does not verify that a workflow's `if:` conditions, branch protection, environment approvals or required reviewers actually hold at runtime.
-- It does not cover GitLab CI, GCP, Azure, Vault, Kubernetes, or non-GitHub OIDC issuers in v0.1.0.
+- It does not cover GitLab CI, GCP, Azure, Vault, Kubernetes, or non-GitHub OIDC issuers in v0.2.0.
+- It does not resolve cross-repository reusable workflows, Terraform modules, or CloudFormation pseudo parameters such as `AWS::AccountId`/`AWS::Region`.
 - It does not inspect secrets or redact arbitrary secrets in policy JSON; do not commit real secrets to IaC files.
 
 ## Safe testing

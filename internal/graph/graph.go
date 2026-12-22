@@ -157,10 +157,6 @@ func Build(m model.Model, ctx *scancontext.Context) Result {
 		warnings = append(warnings, wf.Warnings...)
 		for ji := range wf.Jobs {
 			job := wf.Jobs[ji]
-			subjects := oidc.JobSubjects(repo, wf.Triggers, job, defaultBranch)
-			if len(job.OIDCUsage) > 0 && len(subjects) == 0 {
-				warnings = append(warnings, fmt.Sprintf("job %s in %s assumes a role but no OIDC subject could be derived from its triggers", job.ID, wf.Path))
-			}
 			for _, assumption := range job.OIDCUsage {
 				acct, roleName, ok := oidc.ParseRoleARN(assumption.RoleARN)
 				if !ok {
@@ -169,6 +165,19 @@ func Build(m model.Model, ctx *scancontext.Context) Result {
 				}
 				if !job.OIDCWrite {
 					// Without id-token: write the job cannot obtain a token; recorded as a warning in the parser.
+					continue
+				}
+				// A role assumption from a called reusable workflow carries the
+				// callee job's environment (if any); otherwise inherit the caller job's.
+				effEnv := assumption.Environment
+				if effEnv == "" {
+					effEnv = job.Environment
+				}
+				jobForSubjects := job
+				jobForSubjects.Environment = effEnv
+				subjects := oidc.JobSubjects(repo, wf.Triggers, jobForSubjects, defaultBranch)
+				if len(subjects) == 0 {
+					warnings = append(warnings, fmt.Sprintf("job %s in %s assumes a role but no OIDC subject could be derived from its triggers", job.ID, wf.Path))
 					continue
 				}
 				idx := matchRole(roles, accounts, roleIndexesByName[roleName], acct)
@@ -209,7 +218,7 @@ func Build(m model.Model, ctx *scancontext.Context) Result {
 						}
 						return matched[a].Pattern < matched[b].Pattern
 					})
-					key := fmt.Sprintf("%s|%s|%d|%d|%s|%s", wf.Path, job.ID, idx, stmtIdx, assumption.Step, audience)
+					key := fmt.Sprintf("%s|%s|%d|%d|%s|%s|%s|%s|%s", wf.Path, job.ID, idx, stmtIdx, assumption.Step, audience, effEnv, assumption.SourceWorkflow, assumption.SourceJob)
 					if reachSeen[key] {
 						continue
 					}
@@ -217,7 +226,7 @@ func Build(m model.Model, ctx *scancontext.Context) Result {
 					result.Reach = append(result.Reach, ReachEdge{
 						Workflow: wf.Path, Job: job.ID, Step: assumption.Step,
 						RoleIndex: idx, RoleName: roles[idx].Name, RoleARN: roleARN(roles[idx], accounts[idx]), RoleAccount: accounts[idx],
-						StatementIndex: stmtIdx, Subjects: matched, Audience: audience, Environment: job.Environment,
+						StatementIndex: stmtIdx, Subjects: matched, Audience: audience, Environment: effEnv,
 					})
 				}
 			}
@@ -447,9 +456,8 @@ func buildSerializableGraph(m model.Model, roles []model.Role, accounts []string
 			jobID := "job:" + wf.Path + "#" + job.ID
 			addNode(Node{ID: jobID, Type: "job", Label: wf.Path + "#" + job.ID})
 			addEdge(wfID, jobID, "job")
-			subjects := oidc.JobSubjects(m.Repository, wf.Triggers, job, defaultBranch)
 			if job.OIDCWrite || len(job.OIDCUsage) > 0 {
-				for _, sub := range subjects {
+				for _, sub := range jobSubjectPatterns(m.Repository, wf.Triggers, job, defaultBranch) {
 					subjID := "subject:" + sub.Pattern
 					addNode(Node{ID: subjID, Type: "subject", Label: sub.Pattern})
 					addEdge(jobID, subjID, "can obtain ("+sub.Event+")")
@@ -515,6 +523,39 @@ func buildSerializableGraph(m model.Model, roles []model.Role, accounts []string
 		return g.Edges[i].Label < g.Edges[j].Label
 	})
 	return g
+}
+
+// jobSubjectPatterns returns the union of subject patterns a job may obtain,
+// accounting for per-assumption environments from called reusable workflows.
+func jobSubjectPatterns(repo model.Repository, triggers []model.Trigger, job model.Job, defaultBranch string) []oidc.SubjectPattern {
+	if len(job.OIDCUsage) == 0 {
+		return oidc.JobSubjects(repo, triggers, job, defaultBranch)
+	}
+	seen := map[string]bool{}
+	var out []oidc.SubjectPattern
+	for _, a := range job.OIDCUsage {
+		env := a.Environment
+		if env == "" {
+			env = job.Environment
+		}
+		j := job
+		j.Environment = env
+		for _, sub := range oidc.JobSubjects(repo, triggers, j, defaultBranch) {
+			key := sub.Event + "|" + sub.Pattern
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, sub)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Event != out[j].Event {
+			return out[i].Event < out[j].Event
+		}
+		return out[i].Pattern < out[j].Pattern
+	})
+	return out
 }
 
 func containsString(list []string, s string) bool {

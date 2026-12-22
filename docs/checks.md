@@ -50,7 +50,7 @@ Each finding carries:
 - **Default severity:** critical when the workflow uses `pull_request_target`; **high** when it uses `pull_request`.
 - **Triggers:** a workflow triggered by `pull_request_target` or `pull_request` with a job that:
   - has effective `id-token: write`,
-  - contains a recognized OIDC role assumption (`configure-aws-credentials` / `role-to-assume` / `assume-role-with-web-identity`), and
+  - contains a recognized OIDC role assumption (`configure-aws-credentials` / `role-to-assume` / `assume-role-with-web-identity`), including assumptions resolved from a same-repository reusable workflow called by the job when permissions allow, and
   - reaches a role through a matched `pull_request` subject (or environment subject for a PR-triggered job with an environment) and allowed audience.
 - **Meaning:** pull request events can obtain OIDC tokens whose `sub` is `repo:OWNER/REPO:pull_request`. If a role trusts that subject, fork-originated PR workflows (or PR workflows with write permissions, in the `pull_request_target` case) can reach cloud credentials.
 - **Evidence:** trigger event, matched subject(s) with event label, audience, role ARN and trust statement number.
@@ -63,7 +63,7 @@ Each finding carries:
 ## TG-004 — id-token: write granted without OIDC role assumption
 
 - **Default severity:** low.
-- **Triggers:** a job whose effective permissions include `id-token: write` (job-level block overriding workflow-level, or inherited workflow-level) and which has no recognized OIDC usage step. Jobs that call a reusable workflow (`uses:`) are skipped with a parser warning because the callee may consume the token.
+- **Triggers:** a job whose effective permissions include `id-token: write` (job-level block overriding workflow-level, or inherited workflow-level) and which has no recognized OIDC usage step. Jobs that call a reusable workflow (`uses:`) are skipped by this rule because the callee may consume the token; same-repository callee OIDC assumptions are resolved into the calling job for reachability and `TG-003`, while cross-repository/unknown callees emit warnings.
 - **Meaning:** unnecessary token-minting permission violates least privilege and widens the impact of a compromised job.
 - **Evidence:** `permissions.id-token: write`, step count; path shows workflow → job → permissions.
 - **False positives / limits:** steps that assume roles through unrecognized custom actions or expressions may be missed; parser warnings note unresolved `role-to-assume` values. `permissions: write-all` also counts as granting `id-token: write`.
@@ -154,17 +154,19 @@ Each finding carries:
 
 Warnings are included in text/Markdown reports and in the JSON `warnings` array. They do not fail the scan.
 
-## Thresholds and exit codes
+## Thresholds, baseline and exit codes
 
 `--fail-on critical|high|medium|low|none` (default `high`):
 
-- exit `2` when any finding has severity at or above the threshold;
+- exit `2` when any new finding has severity at or above the threshold;
 - exit `0` when below threshold or `--fail-on none`;
-- exit `1` for errors (invalid scope/files/context, render failure).
+- exit `1` for errors (invalid scope/files/context/baseline, render failure).
+
+`--baseline FILE` accepts a previous `trustgate.report/v1` JSON report. Findings whose deterministic ID is present in the baseline are marked `baseline: true` / `status: "existing"`, are listed in reports with a `[BASELINE]` text marker, and are excluded from the `--fail-on` threshold. Findings not in the baseline get `status: "new"` and a `[NEW]` text marker and determine the exit code. Summary counts include `new_findings` and `existing_findings`; if a finding's key changes (for example a trust statement is reordered) its ID changes and it counts as new.
 
 ## What these rules do not claim
 
-- They do not prove a workflow can complete role assumption in practice (job `if:` conditions, environment approvals, OIDC provider configuration, AWS SCPs and permission boundaries are not simulated).
+- They do not prove a workflow can complete role assumption in practice (job `if:` conditions, environment approvals, OIDC provider configuration, AWS SCPs and permission boundaries are not simulated). Cross-repository reusable workflows and workflow inputs/expressions are not resolved; same-repository callees are modeled with caller-granted permissions and callee downgrades only.
 - They do not prove privilege escalation beyond the modeled trust + identity `sts:AssumeRole` chain.
 - They do not replace zizmor, actionlint, Scorecard, IAM Access Analyzer or a cloud CSPM.
 - They do not inspect live cloud state or drift.

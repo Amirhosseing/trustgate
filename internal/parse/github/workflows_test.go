@@ -201,6 +201,164 @@ jobs: {}
 	}
 }
 
+func TestReusableWorkflowResolution(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, ".github", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(wfDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("caller.yml", `name: caller
+on:
+  pull_request_target:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    uses: ./.github/workflows/reusable-deploy.yml
+    permissions:
+      id-token: write
+      contents: read
+  dollar:
+    uses: $/.github/workflows/reusable-deploy.yml
+    permissions:
+      id-token: write
+  denied:
+    uses: ./.github/workflows/reusable-deny.yml
+    permissions:
+      id-token: write
+  no-grant:
+    uses: ./.github/workflows/reusable-deploy.yml
+  cross:
+    uses: other/repo/.github/workflows/remote.yml@v1
+    permissions:
+      id-token: write
+  missing:
+    uses: ./.github/workflows/missing.yml
+    permissions:
+      id-token: write
+  self:
+    uses: ./.github/workflows/caller.yml
+    permissions:
+      id-token: write
+`)
+	write("reusable-deploy.yml", `on:
+  workflow_call:
+jobs:
+  deploy:
+    environment: prod
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: creds
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/deploy
+  inner:
+    uses: ./.github/workflows/reusable-inner.yml
+    permissions:
+      id-token: write
+`)
+	write("reusable-inner.yml", `on:
+  workflow_call:
+jobs:
+  assume:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: inner-creds
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/inner
+`)
+	write("reusable-deny.yml", `on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  assume:
+    runs-on: ubuntu-latest
+    steps:
+      - name: creds
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/denied
+`)
+
+	wfs, warnings, err := ParseDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected parse warnings: %v", warnings)
+	}
+	byPath := map[string]model.Workflow{}
+	for _, wf := range wfs {
+		byPath[wf.Path] = wf
+	}
+	caller := byPath[".github/workflows/caller.yml"]
+	jobs := map[string]model.Job{}
+	for _, j := range caller.Jobs {
+		jobs[j.ID] = j
+	}
+
+	for _, id := range []string{"deploy", "dollar"} {
+		job := jobs[id]
+		if len(job.OIDCUsage) != 2 {
+			t.Fatalf("caller job %s OIDC usage = %+v", id, job.OIDCUsage)
+		}
+		var sawDeploy, sawInner bool
+		for _, a := range job.OIDCUsage {
+			switch a.RoleARN {
+			case "arn:aws:iam::111122223333:role/deploy":
+				sawDeploy = true
+				if a.Step != "creds" || a.Audience != "sts.amazonaws.com" || a.Environment != "prod" || a.SourceWorkflow != ".github/workflows/reusable-deploy.yml" || a.SourceJob != "deploy" {
+					t.Errorf("caller job %s deploy assumption = %+v", id, a)
+				}
+			case "arn:aws:iam::111122223333:role/inner":
+				sawInner = true
+				if a.Step != "inner-creds" || a.Environment != "" || a.SourceWorkflow != ".github/workflows/reusable-inner.yml" || a.SourceJob != "assume" {
+					t.Errorf("caller job %s inner assumption = %+v", id, a)
+				}
+			default:
+				t.Errorf("unexpected assumption %+v", a)
+			}
+		}
+		if !sawDeploy || !sawInner {
+			t.Errorf("caller job %s missing assumptions: deploy=%v inner=%v", id, sawDeploy, sawInner)
+		}
+	}
+	if len(jobs["denied"].OIDCUsage) != 0 {
+		t.Errorf("callee that downgrades permissions should not add usage: %+v", jobs["denied"].OIDCUsage)
+	}
+	if len(jobs["no-grant"].OIDCUsage) != 0 {
+		t.Errorf("caller that does not grant id-token should not add usage: %+v", jobs["no-grant"].OIDCUsage)
+	}
+	if len(jobs["cross"].OIDCUsage) != 0 || len(jobs["missing"].OIDCUsage) != 0 || len(jobs["self"].OIDCUsage) != 0 {
+		t.Errorf("unresolved calls should not add usage: cross=%+v missing=%+v self=%+v", jobs["cross"].OIDCUsage, jobs["missing"].OIDCUsage, jobs["self"].OIDCUsage)
+	}
+	warnText := strings.Join(caller.Warnings, "\n")
+	for _, want := range []string{
+		"cross-repository callees are not resolved",
+		"not found among parsed workflows",
+		"recursively; call skipped",
+	} {
+		if !strings.Contains(warnText, want) {
+			t.Errorf("caller warnings missing %q:\n%s", want, warnText)
+		}
+	}
+	if strings.Contains(warnText, "OIDC usage inside the callee is not resolved") {
+		t.Errorf("resolved caller should not keep the generic unresolved warning:\n%s", warnText)
+	}
+}
+
 func TestParseDir(t *testing.T) {
 	dir := t.TempDir()
 	wfDir := filepath.Join(dir, ".github", "workflows")

@@ -113,14 +113,23 @@ func RenderSARIF(r ScanReport) ([]byte, error) {
 		if f.Recommendation != "" {
 			msg += " Recommendation: " + f.Recommendation
 		}
+		fingerprints := map[string]string{"trustgateFindingId": f.ID}
+		if f.Key != "" {
+			fingerprints["trustgateFindingKey"] = f.Key
+		}
+		props := map[string]any{
+			"severity": f.Severity, "role": f.Role, "role_arn": f.RoleARN,
+			"workflow": f.Workflow, "job": f.Job, "path": f.Path, "evidence": f.Evidence,
+		}
+		if f.Baseline || f.Status != "" {
+			props["baseline"] = f.Baseline
+			props["status"] = f.Status
+		}
 		res := sarifResult{
 			RuleID: f.RuleID, RuleIndex: idx, Level: sarifLevel(f.Severity),
 			Message:             sarifMessage{Text: msg},
-			PartialFingerprints: map[string]string{"trustgateFindingId": f.ID},
-			Properties: map[string]any{
-				"severity": f.Severity, "role": f.Role, "role_arn": f.RoleARN,
-				"workflow": f.Workflow, "job": f.Job, "path": f.Path, "evidence": f.Evidence,
-			},
+			PartialFingerprints: fingerprints,
+			Properties:          props,
 		}
 		file := f.Workflow
 		if file == "" {

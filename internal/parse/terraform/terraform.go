@@ -112,7 +112,7 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 		}
 	}
 
-	ctx := baseEvalContext()
+	ctx := buildEvalContext(files)
 
 	// Build data.aws_iam_policy_document.*.json values.
 	docJSON := map[string]cty.Value{}
@@ -133,11 +133,14 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 		for name, js := range docJSON {
 			attrVals[name] = cty.ObjectVal(map[string]cty.Value{"json": js})
 		}
-		ctx.Variables = map[string]cty.Value{
-			"data": cty.ObjectVal(map[string]cty.Value{
-				"aws_iam_policy_document": cty.ObjectVal(attrVals),
-			}),
+		variables := ctx.Variables
+		if variables == nil {
+			variables = map[string]cty.Value{}
 		}
+		variables["data"] = cty.ObjectVal(map[string]cty.Value{
+			"aws_iam_policy_document": cty.ObjectVal(attrVals),
+		})
+		ctx.Variables = variables
 	}
 	warnings = append(warnings, dataWarnings...)
 
@@ -325,6 +328,92 @@ func baseEvalContext() *hcl.EvalContext {
 			"jsonencode": jsonencodeFunc,
 		},
 	}
+}
+
+// buildEvalContext resolves top-level variable defaults and locals blocks with
+// pure offline evaluation so policy documents can reference var.x, local.y and
+// string interpolation. Locals are resolved iteratively to support references
+// between them; anything that cannot be evaluated is omitted rather than guessed.
+func buildEvalContext(files []parsedFile) *hcl.EvalContext {
+	base := baseEvalContext()
+	ctx := baseEvalContext()
+	vars := map[string]cty.Value{}
+	for _, f := range files {
+		for _, b := range f.body.Blocks {
+			if b.Type != "variable" || len(b.Labels) < 1 {
+				continue
+			}
+			name := b.Labels[0]
+			if _, exists := vars[name]; exists {
+				continue
+			}
+			attr, ok := b.Body.Attributes["default"]
+			if !ok {
+				continue
+			}
+			v, diags := attr.Expr.Value(base)
+			if diags.HasErrors() || v == cty.NilVal || !v.IsKnown() || v.IsNull() {
+				continue
+			}
+			vars[name] = v
+		}
+	}
+
+	type localDef struct {
+		name string
+		expr hcl.Expression
+	}
+	var localsDefs []localDef
+	seenLocal := map[string]bool{}
+	for _, f := range files {
+		for _, b := range f.body.Blocks {
+			if b.Type != "locals" {
+				continue
+			}
+			names := make([]string, 0, len(b.Body.Attributes))
+			for name := range b.Body.Attributes {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				if seenLocal[name] {
+					continue
+				}
+				seenLocal[name] = true
+				localsDefs = append(localsDefs, localDef{name: name, expr: b.Body.Attributes[name].Expr})
+			}
+		}
+	}
+
+	locals := map[string]cty.Value{}
+	setEvalVariables(ctx, vars, locals)
+	for progress := true; progress; {
+		progress = false
+		for _, ld := range localsDefs {
+			if _, done := locals[ld.name]; done {
+				continue
+			}
+			v, diags := ld.expr.Value(ctx)
+			if diags.HasErrors() || v == cty.NilVal || !v.IsKnown() || v.IsNull() {
+				continue
+			}
+			locals[ld.name] = v
+			setEvalVariables(ctx, vars, locals)
+			progress = true
+		}
+	}
+	return ctx
+}
+
+func setEvalVariables(ctx *hcl.EvalContext, vars, locals map[string]cty.Value) {
+	variables := map[string]cty.Value{}
+	if len(vars) > 0 {
+		variables["var"] = cty.ObjectVal(vars)
+	}
+	if len(locals) > 0 {
+		variables["local"] = cty.ObjectVal(locals)
+	}
+	ctx.Variables = variables
 }
 
 var jsonencodeFunc = function.New(&function.Spec{

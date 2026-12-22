@@ -47,11 +47,14 @@ type Step struct {
 
 // OIDCAssumption is a detected attempt to assume a cloud role with an OIDC token.
 type OIDCAssumption struct {
-	Step     string `json:"step"`
-	Uses     string `json:"uses,omitempty"`
-	RoleARN  string `json:"role_arn"`
-	Audience string `json:"audience"`
-	Provider string `json:"provider"`
+	Step           string `json:"step"`
+	Uses           string `json:"uses,omitempty"`
+	RoleARN        string `json:"role_arn"`
+	Audience       string `json:"audience"`
+	Provider       string `json:"provider"`
+	Environment    string `json:"environment,omitempty"`
+	SourceWorkflow string `json:"source_workflow,omitempty"`
+	SourceJob      string `json:"source_job,omitempty"`
 }
 
 // Trigger is one normalized GitHub Actions event.

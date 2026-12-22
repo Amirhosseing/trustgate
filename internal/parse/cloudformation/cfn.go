@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Amirhosseing/trustgate/internal/model"
@@ -66,11 +68,11 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 			}
 			continue
 		}
-		doc = normalizeIntrinsics(doc)
 		rootMap, ok := doc.(map[string]any)
 		if !ok {
 			continue
 		}
+		rootMap, _ = normalizeIntrinsics(rootMap, parameterDefaults(rootMap)).(map[string]any)
 		if !isIAMTemplate(rootMap) {
 			continue
 		}
@@ -98,7 +100,7 @@ func decodeTemplate(path string, data []byte) (any, error) {
 		if err := json.Unmarshal(data, &v); err != nil {
 			return nil, err
 		}
-		return normalizeIntrinsics(v), nil
+		return v, nil
 	}
 	var node yaml.Node
 	if err := yaml.Unmarshal(data, &node); err != nil {
@@ -111,13 +113,34 @@ func decodeTemplate(path string, data []byte) (any, error) {
 	return nodeToAny(node.Content[0], &budget, 0), nil
 }
 
+// parameterDefaults extracts literal template parameter defaults so Ref and
+// Fn::Sub can resolve them offline.
+func parameterDefaults(root map[string]any) map[string]string {
+	out := map[string]string{}
+	params, _ := root["Parameters"].(map[string]any)
+	for name, v := range params {
+		pm, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		if s, ok := scalarString(pm["Default"]); ok && s != "" {
+			out[name] = s
+		}
+	}
+	return out
+}
+
 // normalizeIntrinsics renders simple JSON intrinsic functions as strings so
-// role references such as {"Ref":"AppRole"} resolve to "AppRole".
-func normalizeIntrinsics(v any) any {
+// role references such as {"Ref":"AppRole"} resolve to "AppRole" (or to the
+// parameter default when Ref targets a template parameter).
+func normalizeIntrinsics(v any, params map[string]string) any {
 	switch t := v.(type) {
 	case map[string]any:
 		if len(t) == 1 {
 			if ref, ok := t["Ref"].(string); ok {
+				if def, ok := params[ref]; ok {
+					return def
+				}
 				return ref
 			}
 			if ga, ok := t["Fn::GetAtt"]; ok {
@@ -133,13 +156,13 @@ func normalizeIntrinsics(v any) any {
 		}
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			out[k] = normalizeIntrinsics(val)
+			out[k] = normalizeIntrinsics(val, params)
 		}
 		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = normalizeIntrinsics(val)
+			out[i] = normalizeIntrinsics(val, params)
 		}
 		return out
 	default:
@@ -155,6 +178,23 @@ func nodeToAny(n *yaml.Node, budget *int, depth int) any {
 		return nil
 	}
 	*budget--
+	// CloudFormation YAML short-form intrinsics (!Ref, !Sub, !GetAtt, ...) are
+	// represented as YAML tags. Convert them to their long-form maps so they go
+	// through the same normalization and Fn::Sub evaluation as JSON templates.
+	if strings.HasPrefix(n.Tag, "!") && !strings.HasPrefix(n.Tag, "!!") && n.Tag != "!" {
+		tag := strings.TrimPrefix(n.Tag, "!")
+		key := "Fn::" + tag
+		switch strings.ToLower(tag) {
+		case "ref":
+			key = "Ref"
+		case "condition":
+			key = "Condition"
+		}
+		copied := *n
+		copied.Tag = ""
+		val := nodeToAny(&copied, budget, depth+1)
+		return map[string]any{key: val}
+	}
 	switch n.Kind {
 	case yaml.DocumentNode:
 		if len(n.Content) == 0 {
@@ -206,6 +246,7 @@ func isIAMTemplate(root map[string]any) bool {
 
 func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 	var warnings []string
+	sub := newSubEvaluator(root)
 	resources, _ := root["Resources"].(map[string]any)
 	type cfnRole struct {
 		role    *model.Role
@@ -238,7 +279,7 @@ func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 		}
 		role.Name = name
 		if raw, ok := props["AssumeRolePolicyDocument"]; ok {
-			if doc, err := policyFromAny(raw); err != nil {
+			if doc, err := policyFromAny(raw, sub); err != nil {
 				role.TrustError = "AssumeRolePolicyDocument: " + err.Error()
 				warnings = append(warnings, fmt.Sprintf("%s: %s", source, role.TrustError))
 			} else {
@@ -258,7 +299,7 @@ func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 				im, _ := item.(map[string]any)
 				att := model.PolicyAttachment{Kind: "inline", Source: fmt.Sprintf("%s.Policies[%d]", source, i)}
 				att.Name, _ = im["PolicyName"].(string)
-				if doc, err := policyFromAny(im["PolicyDocument"]); err != nil {
+				if doc, err := policyFromAny(im["PolicyDocument"], sub); err != nil {
 					warnings = append(warnings, fmt.Sprintf("%s: inline policy %q could not be parsed: %v", source, att.Name, err))
 					continue
 				} else {
@@ -306,7 +347,7 @@ func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 		source := fmt.Sprintf("%s: %s.%s", file, typ, id)
 		switch typ {
 		case "AWS::IAM::Policy":
-			doc, err := policyFromAny(props["PolicyDocument"])
+			doc, err := policyFromAny(props["PolicyDocument"], sub)
 			name, _ := props["PolicyName"].(string)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("%s: PolicyDocument could not be parsed: %v", source, err))
@@ -322,7 +363,7 @@ func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 				role.Policies = append(role.Policies, model.PolicyAttachment{Kind: "inline", Name: name, Source: source, Document: &doc})
 			}
 		case "AWS::IAM::RolePolicy":
-			doc, err := policyFromAny(props["PolicyDocument"])
+			doc, err := policyFromAny(props["PolicyDocument"], sub)
 			name, _ := props["PolicyName"].(string)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("%s: PolicyDocument could not be parsed: %v", source, err))
@@ -336,7 +377,7 @@ func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 			}
 			role.Policies = append(role.Policies, model.PolicyAttachment{Kind: "inline", Name: name, Source: source, Document: &doc})
 		case "AWS::IAM::ManagedPolicy":
-			doc, err := policyFromAny(props["PolicyDocument"])
+			doc, err := policyFromAny(props["PolicyDocument"], sub)
 			name, _ := props["ManagedPolicyName"].(string)
 			if name == "" {
 				name = id
@@ -363,19 +404,36 @@ func parseTemplate(file string, root map[string]any) ([]model.Role, []string) {
 	for _, cr := range order {
 		out = append(out, *cr.role)
 	}
+	if len(sub.unresolved) > 0 {
+		names := make([]string, 0, len(sub.unresolved))
+		for name := range sub.unresolved {
+			names = append(names, "${"+name+"}")
+		}
+		sort.Strings(names)
+		warnings = append(warnings, fmt.Sprintf("%s: Fn::Sub placeholder(s) not resolved offline: %s", file, strings.Join(names, ", ")))
+	}
 	return out, warnings
 }
 
-func policyFromAny(v any) (model.PolicyDocument, error) {
+func policyFromAny(v any, sub *subEvaluator) (model.PolicyDocument, error) {
 	if v == nil {
 		return model.PolicyDocument{}, fmt.Errorf("missing policy document")
 	}
-	m, ok := v.(map[string]any)
+	resolved, err := sub.resolvePolicyValue(v)
+	if err != nil {
+		return model.PolicyDocument{}, err
+	}
+	if s, ok := resolved.(string); ok {
+		// A top-level Fn::Sub policy document resolves to a JSON string.
+		doc, err := model.ParsePolicy([]byte(s))
+		if err != nil {
+			return model.PolicyDocument{}, fmt.Errorf("Fn::Sub policy document is not valid policy JSON: %w", err)
+		}
+		return doc, nil
+	}
+	m, ok := resolved.(map[string]any)
 	if !ok {
 		return model.PolicyDocument{}, fmt.Errorf("policy document is not an object")
-	}
-	if _, hasIntrinsic := m["Fn::Sub"]; hasIntrinsic {
-		return model.PolicyDocument{}, fmt.Errorf("intrinsic function policy documents are not evaluated")
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -386,6 +444,243 @@ func policyFromAny(v any) (model.PolicyDocument, error) {
 		return model.PolicyDocument{}, err
 	}
 	return doc, nil
+}
+
+// subEvaluator resolves CloudFormation Fn::Sub values inside IAM policy
+// documents using template parameter defaults, explicit mappings, resource
+// references and the deterministic pseudo parameters. Unresolved placeholders
+// are kept literally and reported as warnings.
+type subEvaluator struct {
+	params     map[string]string
+	resources  map[string]map[string]any
+	unresolved map[string]bool
+}
+
+func newSubEvaluator(root map[string]any) *subEvaluator {
+	e := &subEvaluator{
+		params:     parameterDefaults(root),
+		resources:  map[string]map[string]any{},
+		unresolved: map[string]bool{},
+	}
+	if res, ok := root["Resources"].(map[string]any); ok {
+		for id, v := range res {
+			if rm, ok := v.(map[string]any); ok {
+				e.resources[id] = rm
+			}
+		}
+	}
+	return e
+}
+
+// resolvePolicyValue recursively evaluates Fn::Sub maps inside a policy value.
+func (e *subEvaluator) resolvePolicyValue(v any) (any, error) {
+	switch t := v.(type) {
+	case map[string]any:
+		if len(t) == 1 {
+			if raw, ok := t["Fn::Sub"]; ok {
+				return e.evalSub(raw)
+			}
+		}
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			rv, err := e.resolvePolicyValue(val)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = rv
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			rv, err := e.resolvePolicyValue(val)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = rv
+		}
+		return out, nil
+	default:
+		return v, nil
+	}
+}
+
+func (e *subEvaluator) evalSub(raw any) (string, error) {
+	tmpl := ""
+	local := map[string]string{}
+	switch t := raw.(type) {
+	case string:
+		tmpl = t
+	case []any:
+		if len(t) < 1 || len(t) > 2 {
+			return "", fmt.Errorf("Fn::Sub expects a string or [string, mapping]")
+		}
+		s, ok := t[0].(string)
+		if !ok {
+			return "", fmt.Errorf("Fn::Sub template must be a string")
+		}
+		tmpl = s
+		if len(t) == 2 {
+			mapping, ok := t[1].(map[string]any)
+			if !ok {
+				return "", fmt.Errorf("Fn::Sub mapping must be an object")
+			}
+			keys := make([]string, 0, len(mapping))
+			for k := range mapping {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				sv, ok := e.mappingValue(mapping[k])
+				if !ok {
+					return "", fmt.Errorf("Fn::Sub mapping value for %q is not a scalar", k)
+				}
+				local[k] = sv
+			}
+		}
+	default:
+		return "", fmt.Errorf("Fn::Sub expects a string or [string, mapping]")
+	}
+	return e.substitute(tmpl, local), nil
+}
+
+func (e *subEvaluator) mappingValue(v any) (string, bool) {
+	s, ok := scalarString(v)
+	if !ok {
+		return "", false
+	}
+	if res, ok := e.resources[s]; ok {
+		return e.resourceRef(s, res), true
+	}
+	if i := strings.Index(s, "."); i > 0 {
+		if res, ok := e.resources[s[:i]]; ok {
+			if out, ok := e.resourceAttr(s[:i], res, s[i+1:]); ok {
+				return out, true
+			}
+		}
+	}
+	return s, true
+}
+
+var subPlaceholderRe = regexp.MustCompile(`\$\{([^}]*)\}`)
+
+func (e *subEvaluator) substitute(tmpl string, local map[string]string) string {
+	return subPlaceholderRe.ReplaceAllStringFunc(tmpl, func(match string) string {
+		inner := match[2 : len(match)-1]
+		if strings.HasPrefix(inner, "!") {
+			// ${!Literal} is CloudFormation's escape for a literal ${Literal}.
+			return "${" + inner[1:] + "}"
+		}
+		name := strings.TrimSpace(inner)
+		if name == "" {
+			return match
+		}
+		if v, ok := local[name]; ok {
+			return v
+		}
+		if v, ok := e.params[name]; ok {
+			return v
+		}
+		if v, ok := e.resolvePlaceholder(name); ok {
+			return v
+		}
+		e.unresolved[name] = true
+		return match
+	})
+}
+
+func (e *subEvaluator) resolvePlaceholder(name string) (string, bool) {
+	switch name {
+	case "AWS::Partition":
+		return "aws", true
+	case "AWS::URLSuffix":
+		return "amazonaws.com", true
+	}
+	if i := strings.Index(name, "."); i > 0 {
+		logical, attr := name[:i], name[i+1:]
+		if res, ok := e.resources[logical]; ok {
+			return e.resourceAttr(logical, res, attr)
+		}
+		return "", false
+	}
+	if res, ok := e.resources[name]; ok {
+		return e.resourceRef(name, res), true
+	}
+	return "", false
+}
+
+func (e *subEvaluator) resourceRef(logical string, res map[string]any) string {
+	typ, _ := res["Type"].(string)
+	props, _ := res["Properties"].(map[string]any)
+	switch typ {
+	case "AWS::IAM::Role":
+		if name, ok := literalString(props["RoleName"]); ok {
+			return name
+		}
+	case "AWS::S3::Bucket":
+		if name, ok := literalString(props["BucketName"]); ok {
+			return name
+		}
+	}
+	return logical
+}
+
+func (e *subEvaluator) resourceAttr(logical string, res map[string]any, attr string) (string, bool) {
+	typ, _ := res["Type"].(string)
+	props, _ := res["Properties"].(map[string]any)
+	switch typ {
+	case "AWS::IAM::Role":
+		if attr == "Arn" {
+			name, ok := literalString(props["RoleName"])
+			if !ok {
+				name = logical
+			}
+			path := ""
+			if p, ok := literalString(props["Path"]); ok {
+				if trimmed := strings.Trim(p, "/"); trimmed != "" {
+					path = trimmed + "/"
+				}
+			}
+			return "arn:aws:iam::<unknown-account>:role/" + path + name, true
+		}
+	case "AWS::S3::Bucket":
+		name, ok := literalString(props["BucketName"])
+		if !ok {
+			name = strings.ToLower(logical)
+		}
+		switch attr {
+		case "Arn":
+			return "arn:aws:s3:::" + name, true
+		case "DomainName":
+			return name + ".s3.amazonaws.com", true
+		}
+	}
+	return "", false
+}
+
+func literalString(v any) (string, bool) {
+	s, ok := scalarString(v)
+	if !ok || s == "" || strings.Contains(s, "${") || strings.HasPrefix(s, "Fn::") {
+		return "", false
+	}
+	return s, true
+}
+
+func scalarString(v any) (string, bool) {
+	switch t := v.(type) {
+	case string:
+		return t, true
+	case bool:
+		return strconv.FormatBool(t), true
+	case float64:
+		return strconv.FormatFloat(t, 'f', -1, 64), true
+	case int:
+		return strconv.Itoa(t), true
+	case json.Number:
+		return t.String(), true
+	default:
+		return "", false
+	}
 }
 
 func stringList(v any) ([]string, bool) {

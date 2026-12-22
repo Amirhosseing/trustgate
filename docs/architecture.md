@@ -38,14 +38,15 @@ inputs (local files)                  optional evidence
 | Package | Responsibility |
 |---|---|
 | `internal/model` | Data structures for repositories, workflows/jobs/steps, triggers, permissions, roles, policy attachments, OIDC assumptions; IAM policy JSON parser accepting single-object or array `Statement`, scalar-or-list `Action`/`Resource`/`Principal`, and case-insensitive principal keys |
-| `internal/parse/github` | YAML parsing through `yaml.Node` so keys like unquoted `on` are not coerced to booleans; triggers, permissions, environment, steps; OIDC detection for `aws-actions/configure-aws-credentials`, any step with `with.role-to-assume`, and shell `assume-role-with-web-identity` with a literal role ARN in `env` (`AWS_ROLE_ARN`, `ROLE_ARN`, `ROLE`) or script. Non-literal ARNs (`${{ ... }}`) produce warnings instead of guessed values. Reusable workflow calls produce warnings |
-| `internal/parse/terraform` | HCL parsing with `hclsyntax`; evaluates literals, `jsonencode()` (via cty JSON), heredocs and `data.aws_iam_policy_document` subsets (`statement`, `principals`, `condition`). Resolves `aws_iam_role.<name>.(id|name|arn)`, `aws_iam_policy.<name>.arn` references and role/policy attachments. Unresolvable names fall back to the resource label with a warning |
-| `internal/parse/cloudformation` | Detects templates with IAM resources among `.json`, `.yaml`, `.yml`, `.template` files (2 MiB limit); parses roles, inline policies, standalone `AWS::IAM::Policy`/`RolePolicy` and `ManagedPolicy`; resolves simple `Ref`/`Fn::GetAtt` values in role lists. Intrinsic policy documents (`Fn::Sub`) produce a `TrustError` and warning |
+| `internal/parse/github` | YAML parsing through `yaml.Node` so keys like unquoted `on` are not coerced to booleans; triggers, permissions, environment, steps; OIDC detection for `aws-actions/configure-aws-credentials`, any step with `with.role-to-assume`, and shell `assume-role-with-web-identity` with a literal role ARN in `env` (`AWS_ROLE_ARN`, `ROLE_ARN`, `ROLE`) or script. Non-literal ARNs (`${{ ... }}`) produce warnings instead of guessed values. Same-repository reusable workflow calls (`./`, `$/`) are expanded into the calling job's OIDC usage with nested-call depth limit, cycle detection, callee environments and caller/callee permission downgrade semantics; cross-repo/unknown/recursive calls warn |
+| `internal/parse/terraform` | HCL parsing with `hclsyntax`; evaluates literals, `jsonencode()` (via cty JSON), heredocs, top-level `variable` defaults, iterative `locals` resolution across files (`var.x`, `local.y`, interpolation) and `data.aws_iam_policy_document` subsets (`statement`, `principals`, `condition`). Resolves `aws_iam_role.<name>.(id|name|arn)`, `aws_iam_policy.<name>.arn` references and role/policy attachments. Unresolvable names/expressions fall back to the resource label with a warning or produce `TrustError`; only `jsonencode` is registered as a function |
+| `internal/parse/cloudformation` | Detects templates with IAM resources among `.json`, `.yaml`, `.yml`, `.template` files (2 MiB limit); parses roles, inline policies, standalone `AWS::IAM::Policy`/`RolePolicy` and `ManagedPolicy`; resolves simple `Ref`/`Fn::GetAtt` values (including parameter defaults for `Ref`) and evaluates `Fn::Sub` in policy documents with parameter defaults, explicit mappings, resource refs, common resource attributes, `${!Literal}` escape and deterministic pseudo parameters. YAML short-form intrinsics are converted to long-form maps. Unresolved placeholders stay literal with a warning; unsupported intrinsics produce a `TrustError` and warning |
 | `internal/oidc` | Claim/condition normalization, wildcard match, wildcard pattern intersection, role/provider ARN parsing, account extraction, subject pattern derivation from triggers and environments |
 | `internal/graph` | Account resolution, workflow → job → subject → role trust matching, assume-role edge discovery (trust + identity-policy evidence), serializable graph nodes/edges |
 | `internal/checks` | `TG-001` … `TG-010`, rule metadata, dynamic severity rules, deterministic finding IDs and ordering |
 | `internal/fix` | Least-privilege trust-policy generation, unified diff (LCS-based), workflow permission plan, Markdown/JSON rendering |
-| `internal/report` | `ScanReport` assembly and renderers for text, JSON, SARIF 2.1.0, Markdown and Mermaid |
+| `internal/report` | `ScanReport` assembly and renderers for text, JSON, SARIF 2.1.0, Markdown and Mermaid; SARIF carries stable `partialFingerprints` |
+| `internal/baseline` | Loads a previous `trustgate.report/v1` JSON report, matches findings by deterministic ID, marks `baseline`/`status` and updates new/existing summary counts |
 | `internal/scancontext` | Context JSON loading/merging, safe repository inference, local git branch discovery, read-only GitHub API context fetcher |
 | `internal/scan` | End-to-end offline pipeline |
 | `internal/selftest` | Synthetic fixtures for `doctor` (7 roles / 3 workflows triggering all 10 rules plus a zero-finding benign fixture) |
@@ -100,12 +101,13 @@ Chains start from OIDC-reachable roles and are enumerated depth-first up to 4 ed
 ```json
 {
   "schema": "trustgate.report/v1",
-  "tool": {"name": "trustgate", "version": "0.1.0"},
+  "tool": {"name": "trustgate", "version": "0.2.0"},
   "generated_at": "2026-12-17T00:00:00Z",
   "repository": {"owner": "acme", "name": "payments", "default_branch": "main"},
   "summary": {
     "workflows": 1, "jobs": 1, "oidc_jobs": 1, "roles": 1, "oidc_reachable_roles": 1,
-    "findings": 2, "critical": 2, "high": 0, "medium": 0, "low": 0, "info": 0,
+    "findings": 2, "new_findings": 2, "existing_findings": 0,
+    "critical": 2, "high": 0, "medium": 0, "low": 0, "info": 0,
     "reachability_paths": 1, "assume_role_edges": 0, "unresolved_role_refs": 0
   },
   "findings": [],
@@ -123,8 +125,9 @@ Chains start from OIDC-reachable roles and are enumerated depth-first up to 4 ed
 - `assume_edges[]`: from/to ARNs and names, trust statement index of the target, evidence string, cross-account flag.
 - `unresolved_roles[]`: workflow job role ARNs not found in parsed IAM (not a finding, but shown in text/Markdown reports).
 - Finding IDs are deterministic across runs; `generated_at` is the only time-dependent field (`--now` for determinism).
+- With `--baseline`, findings also carry `baseline: true` (existing) and `status: "existing"|"new"`, summary counts reflect new vs existing, and an optional top-level `baseline` object reports `new`, `existing` and `baseline_total`. Without a baseline every finding counts as `new_findings`.
 
-SARIF uses rule metadata for all 10 rules, `security-severity` scores, rule tags, physical locations pointing to the workflow file or the role's source file, and logical locations for every path step. Mermaid renders nodes grouped by type with class styles.
+SARIF uses rule metadata for all 10 rules, `security-severity` scores, rule tags, physical locations pointing to the workflow file or the role's source file, logical locations for every path step, and stable `partialFingerprints` (`trustgateFindingId` derived from the deterministic finding ID plus `trustgateFindingKey`). Baseline scans add `baseline`/`status` result properties. Mermaid renders nodes grouped by type with class styles.
 
 ## Determinism
 
@@ -137,7 +140,7 @@ SARIF uses rule metadata for all 10 rules, `security-severity` scores, rule tags
 ## Safety properties enforced by structure
 
 - `internal/scan`, `internal/parse/*`, `internal/oidc`, `internal/graph`, `internal/checks`, `internal/fix` and `internal/report` do not import `net/http` or open network connections. The only networking code is `internal/scancontext/github.go`, used exclusively by the separate `context` command.
-- No code execution: repository files are parsed as data (YAML/HCL/JSON). Terraform `file()` and other functions are not provided to the evaluator; only `jsonencode` is.
+- No code execution: repository files are parsed as data (YAML/HCL/JSON). Terraform `file()` and other functions are not provided to the evaluator; only `jsonencode` is. Variable defaults/locals are evaluated as cty values only. CloudFormation `Fn::Sub` is pure string substitution with bounded regex replacement over parsed template data.
 - No shell interpolation from scanned content: local git commands use fixed arguments and no shell; file contents never become command arguments.
 - Bounded reads: workflow files > 1 MiB, Terraform > 2 MiB and CloudFormation > 2 MiB are skipped with warnings; YAML conversion has a node-visit budget and depth limit to resist alias bombs; GitHub API responses are capped at 4 MiB per request and 10 pages per list.
 - No secrets are required for scanning, and no credentials or tokens are persisted. The optional `context` command sends a token only to the configured GitHub API URL.

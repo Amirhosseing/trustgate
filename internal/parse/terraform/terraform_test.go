@@ -169,6 +169,202 @@ func TestParseDir(t *testing.T) {
 	}
 }
 
+func TestTerraformVariablesAndLocals(t *testing.T) {
+	dir := t.TempDir()
+	writeTF(t, dir, "variables.tf", `
+variable "repo" {
+  type    = string
+  default = "acme/payments"
+}
+
+variable "branch" {
+  default = "main"
+}
+
+variable "aud" {
+  default = "sts.amazonaws.com"
+}
+
+variable "role_name" {
+  default = "deploy-role"
+}
+
+variable "provider_account" {
+  default = "111122223333"
+}
+`)
+	writeTF(t, dir, "locals.tf", `
+locals {
+  sub_prefix = "repo:${var.repo}"
+  sub        = "${local.sub_prefix}:ref:refs/heads/${var.branch}"
+  provider   = "arn:aws:iam::${var.provider_account}:oidc-provider/token.actions.githubusercontent.com"
+  actions    = ["s3:GetObject", "s3:ListBucket"]
+}
+
+locals {
+  bucket_arn = "arn:aws:s3:::acme-releases/*"
+}
+`)
+	writeTF(t, dir, "main.tf", `
+resource "aws_iam_role" "deploy" {
+  name = var.role_name
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Federated = local.provider }
+        Action    = "sts:AssumeRoleWithWebIdentity"
+        Condition = {
+          StringEquals = {
+            "token.actions.githubusercontent.com:aud" = var.aud
+            "token.actions.githubusercontent.com:sub" = local.sub
+          }
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role" "heredoc" {
+  name               = "heredoc-role"
+  assume_role_policy = <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {"Federated": "${local.provider}"},
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "${var.aud}",
+          "token.actions.githubusercontent.com:sub": "${local.sub}"
+        }
+      }
+    }
+  ]
+}
+EOF
+}
+
+data "aws_iam_policy_document" "trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [local.provider]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = [local.sub]
+    }
+  }
+}
+
+resource "aws_iam_role" "data_doc" {
+  name               = "data-doc-role"
+  assume_role_policy = data.aws_iam_policy_document.trust.json
+}
+
+resource "aws_iam_role_policy" "deploy" {
+  name = "s3-read"
+  role = aws_iam_role.deploy.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = local.actions
+      Resource = local.bucket_arn
+    }]
+  })
+}
+`)
+
+	roles, warnings, err := ParseDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if len(roles) != 3 {
+		t.Fatalf("roles = %d: %+v", len(roles), roles)
+	}
+	for _, role := range roles {
+		if role.TrustError != "" {
+			t.Errorf("%s: trust error: %s", role.Name, role.TrustError)
+			continue
+		}
+		if len(role.Trust.Statement) != 1 {
+			t.Errorf("%s: trust statements = %d", role.Name, len(role.Trust.Statement))
+			continue
+		}
+		st := role.Trust.Statement[0]
+		if got := st.Principal.Federated; len(got) != 1 || got[0] != "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com" {
+			t.Errorf("%s: federated principal = %v", role.Name, got)
+		}
+		if got := st.Condition["StringEquals"]["token.actions.githubusercontent.com:sub"]; len(got) != 1 || got[0] != "repo:acme/payments:ref:refs/heads/main" {
+			t.Errorf("%s: sub condition = %v", role.Name, got)
+		}
+	}
+	byName := map[string]int{}
+	for i, r := range roles {
+		byName[r.Name] = i
+	}
+	deployIdx, ok := byName["deploy-role"]
+	if !ok {
+		t.Fatalf("role name from var.role_name not resolved: %+v", roles)
+	}
+	deploy := roles[deployIdx]
+	if got := deploy.Trust.Statement[0].Condition["StringEquals"]["token.actions.githubusercontent.com:aud"]; len(got) != 1 || got[0] != "sts.amazonaws.com" {
+		t.Errorf("aud condition = %v", got)
+	}
+	if len(deploy.Policies) != 1 || deploy.Policies[0].Document == nil {
+		t.Fatalf("deploy policies = %+v", deploy.Policies)
+	}
+	stmt := deploy.Policies[0].Document.Statement[0]
+	if len(stmt.Action) != 2 || stmt.Action[0] != "s3:GetObject" || stmt.Action[1] != "s3:ListBucket" {
+		t.Errorf("local actions = %v", stmt.Action)
+	}
+	if len(stmt.Resource) != 1 || stmt.Resource[0] != "arn:aws:s3:::acme-releases/*" {
+		t.Errorf("local resource = %v", stmt.Resource)
+	}
+
+	// Variables without defaults / unresolved expressions must fail closed, not guess.
+	unresolvedDir := t.TempDir()
+	writeTF(t, unresolvedDir, "main.tf", `
+variable "repo" {
+  type = string
+}
+
+resource "aws_iam_role" "unresolved" {
+  name = "unresolved-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:sub" = "repo:${var.repo}:ref:refs/heads/main"
+        }
+      }
+    }]
+  })
+}
+`)
+	roles, warnings, err = ParseDir(unresolvedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roles) != 1 || roles[0].TrustError == "" {
+		t.Errorf("unresolved variable should fail closed: roles=%+v warnings=%v", roles, warnings)
+	}
+}
+
 func TestTerraformErrorsAndWarnings(t *testing.T) {
 	dir := t.TempDir()
 	writeTF(t, dir, "bad.tf", `

@@ -5,7 +5,7 @@ NAME="trustgate"
 PKG="./cmd/trustgate"
 VERSION_PKG="github.com/Amirhosseing/trustgate/internal/version"
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 VERSION="${VERSION#v}"
 COMMIT="${COMMIT:-unknown}"
 COMMIT="${COMMIT:0:7}"

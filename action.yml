@@ -30,11 +30,15 @@ inputs:
     description: 'Context JSON path (from trustgate context) for branch and environment evidence'
     required: false
     default: ''
+  baseline:
+    description: 'Previous trustgate JSON report; findings already present are marked and do not fail the scan'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
   steps:
-    - uses: actions/setup-go@v5
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
       with:
         go-version: '1.27.5'
         cache: false
@@ -47,6 +51,7 @@ runs:
         TG_FAIL_ON: ${{ inputs.fail-on }}
         TG_REPO: ${{ inputs.repo }}
         TG_CONTEXT: ${{ inputs.context }}
+        TG_BASELINE: ${{ inputs.baseline }}
       run: |
         set -euo pipefail
         ROOT="$(pwd)"
@@ -59,5 +64,6 @@ runs:
         args=(scan "$(abs "$TG_PATH")" --out "$TG_OUT" --output "$(abs "$TG_OUTPUT")" --fail-on "$TG_FAIL_ON")
         if [ -n "$TG_REPO" ]; then args+=(--repo "$TG_REPO"); fi
         if [ -n "$TG_CONTEXT" ]; then args+=(--context "$(abs "$TG_CONTEXT")"); fi
+        if [ -n "$TG_BASELINE" ]; then args+=(--baseline "$(abs "$TG_BASELINE")"); fi
         cd "$GITHUB_ACTION_PATH"
         go run ./cmd/trustgate "${args[@]}"

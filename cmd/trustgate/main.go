@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Amirhosseing/trustgate/internal/baseline"
 	"github.com/Amirhosseing/trustgate/internal/checks"
 	"github.com/Amirhosseing/trustgate/internal/fix"
 	"github.com/Amirhosseing/trustgate/internal/report"
@@ -43,6 +44,7 @@ Scan flags:
   --out FORMAT             text (default) | json | sarif | md | mermaid
   --output FILE            Write report to FILE instead of stdout
   --fail-on LEVEL          critical | high (default) | medium | low | none
+  --baseline FILE          Previous trustgate JSON report; existing findings are marked and do not fail
   --now RFC3339            Fixed report timestamp (deterministic output/tests)
 
 Exit codes: 0 success/below threshold, 1 error, 2 findings at or above --fail-on.
@@ -225,6 +227,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "text", "output format: text|json|sarif|md|mermaid")
 	output := fs.String("output", "", "output file (default stdout)")
 	failOn := fs.String("fail-on", "high", "critical|high|medium|low|none")
+	baselinePath := fs.String("baseline", "", "previous trustgate JSON report; existing findings do not fail the scan")
 	if help, err := parseOrReport(fs, args, stderr); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -249,6 +252,14 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
+	}
+	if *baselinePath != "" {
+		set, err := baseline.Load(*baselinePath)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: load baseline: %v\n", err)
+			return 1
+		}
+		set.Apply(&res.Report)
 	}
 	format := strings.ToLower(*out)
 	var data []byte
@@ -277,6 +288,9 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	}
 	if threshold >= 0 {
 		for _, f := range res.Report.Findings {
+			if f.Baseline {
+				continue
+			}
 			if checks.SeverityRank(f.Severity) <= threshold {
 				return 2
 			}

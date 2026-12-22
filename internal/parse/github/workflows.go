@@ -4,6 +4,7 @@ package github
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -64,6 +65,7 @@ func ParseDir(root string) ([]model.Workflow, []string, error) {
 		}
 		workflows = append(workflows, wf)
 	}
+	resolveReusableWorkflows(workflows)
 	return workflows, warnings, nil
 }
 
@@ -114,7 +116,7 @@ func ParseFile(path string, data []byte) (model.Workflow, error) {
 		job.Steps = parseSteps(jm["steps"])
 		job.OIDCWrite = job.Permissions.IDTokenWrite()
 		if job.Uses != "" {
-			wf.Warnings = append(wf.Warnings, fmt.Sprintf("job %s calls reusable workflow %q; OIDC usage inside the callee is not resolved", id, job.Uses))
+			wf.Warnings = append(wf.Warnings, unresolvedReusableWarning(id, job.Uses))
 		} else {
 			assumptions, warnings := detectOIDCAssumptions(job.Steps)
 			job.OIDCUsage = assumptions
@@ -432,4 +434,197 @@ func audienceFromRun(run string) string {
 		return m[1]
 	}
 	return ""
+}
+
+func unresolvedReusableWarning(jobID, uses string) string {
+	return fmt.Sprintf("job %s calls reusable workflow %q; OIDC usage inside the callee is not resolved", jobID, uses)
+}
+
+const maxReusableWorkflowDepth = 10
+
+type reusableResolver struct {
+	workflows []model.Workflow // snapshot before any caller jobs are mutated
+	byPath    map[string]int
+}
+
+// resolveReusableWorkflows expands same-repository reusable workflow calls
+// (./.github/workflows/x.yml and $/.github/workflows/x.yml) so OIDC role
+// assumptions inside callee jobs are reachable from the calling job's triggers.
+// Cross-repository callees are left unresolved with a warning.
+func resolveReusableWorkflows(workflows []model.Workflow) {
+	if len(workflows) == 0 {
+		return
+	}
+	snapshot := make([]model.Workflow, len(workflows))
+	for i := range workflows {
+		snapshot[i] = workflows[i]
+		snapshot[i].Warnings = append([]string(nil), workflows[i].Warnings...)
+		snapshot[i].Jobs = append([]model.Job(nil), workflows[i].Jobs...)
+		for j := range snapshot[i].Jobs {
+			snapshot[i].Jobs[j].OIDCUsage = append([]model.OIDCAssumption(nil), workflows[i].Jobs[j].OIDCUsage...)
+		}
+	}
+	r := &reusableResolver{workflows: snapshot, byPath: map[string]int{}}
+	for i, wf := range snapshot {
+		r.byPath[wf.Path] = i
+	}
+
+	for wi := range workflows {
+		wf := &workflows[wi]
+		// Remove the parser's generic unresolved-callee warning; resolution
+		// below either resolves the call or records a precise warning.
+		var keptWarnings []string
+		usesJobs := map[string]string{}
+		for _, job := range wf.Jobs {
+			if job.Uses != "" {
+				usesJobs[job.ID] = job.Uses
+			}
+		}
+		for _, w := range wf.Warnings {
+			skip := false
+			for id, uses := range usesJobs {
+				if w == unresolvedReusableWarning(id, uses) {
+					skip = true
+					break
+				}
+			}
+			if !skip {
+				keptWarnings = append(keptWarnings, w)
+			}
+		}
+		wf.Warnings = keptWarnings
+
+		for ji := range wf.Jobs {
+			job := &wf.Jobs[ji]
+			if job.Uses == "" {
+				continue
+			}
+			targetPath, ok := localReusablePath(job.Uses)
+			if !ok {
+				wf.Warnings = append(wf.Warnings, fmt.Sprintf("job %s calls reusable workflow %q from another repository or with an unsupported reference; cross-repository callees are not resolved", job.ID, job.Uses))
+				continue
+			}
+			targetIdx, exists := r.byPath[targetPath]
+			if !exists {
+				wf.Warnings = append(wf.Warnings, fmt.Sprintf("job %s calls reusable workflow %q, but it was not found among parsed workflows", job.ID, job.Uses))
+				continue
+			}
+			if targetIdx == wi {
+				wf.Warnings = append(wf.Warnings, fmt.Sprintf("job %s calls reusable workflow %q recursively; call skipped", job.ID, job.Uses))
+				continue
+			}
+			stack := map[int]bool{wi: true}
+			usage, warns := r.collectCallee(targetIdx, job.OIDCWrite, job.Environment, stack, 1)
+			wf.Warnings = append(wf.Warnings, warns...)
+			for _, a := range usage {
+				job.OIDCUsage = appendUniqueAssumption(job.OIDCUsage, a)
+			}
+		}
+	}
+}
+
+// collectCallee walks jobs of a called workflow. incomingGrant is whether the
+// caller chain granted id-token: write; a callee can only maintain or downgrade
+// passed permissions (no explicit permissions block inherits the caller grant).
+func (r *reusableResolver) collectCallee(wfIdx int, incomingGrant bool, outerEnv string, stack map[int]bool, depth int) ([]model.OIDCAssumption, []string) {
+	if depth > maxReusableWorkflowDepth {
+		return nil, []string{fmt.Sprintf("workflow %s: reusable workflow nesting exceeds %d levels; nested call skipped", r.workflows[wfIdx].Path, maxReusableWorkflowDepth)}
+	}
+	wf := r.workflows[wfIdx]
+	var usage []model.OIDCAssumption
+	var warnings []string
+	for _, job := range wf.Jobs {
+		jobGrant := incomingGrant
+		if job.Permissions.Explicit {
+			jobGrant = incomingGrant && job.OIDCWrite
+		}
+		env := job.Environment
+		if env == "" {
+			env = outerEnv
+		}
+		if job.Uses == "" {
+			if !jobGrant {
+				continue
+			}
+			for _, a := range job.OIDCUsage {
+				a.Environment = env
+				if a.SourceWorkflow == "" {
+					a.SourceWorkflow = wf.Path
+				}
+				if a.SourceJob == "" {
+					a.SourceJob = job.ID
+				}
+				usage = appendUniqueAssumption(usage, a)
+			}
+			continue
+		}
+		targetPath, ok := localReusablePath(job.Uses)
+		if !ok {
+			warnings = append(warnings, fmt.Sprintf("workflow %s job %s calls reusable workflow %q from another repository or with an unsupported reference; cross-repository callees are not resolved", wf.Path, job.ID, job.Uses))
+			continue
+		}
+		targetIdx, exists := r.byPath[targetPath]
+		if !exists {
+			warnings = append(warnings, fmt.Sprintf("workflow %s job %s calls reusable workflow %q, but it was not found among parsed workflows", wf.Path, job.ID, job.Uses))
+			continue
+		}
+		if stack[targetIdx] {
+			warnings = append(warnings, fmt.Sprintf("workflow %s job %s calls reusable workflow %q recursively; call skipped", wf.Path, job.ID, job.Uses))
+			continue
+		}
+		if !jobGrant {
+			continue
+		}
+		nextStack := make(map[int]bool, len(stack)+1)
+		for k, v := range stack {
+			nextStack[k] = v
+		}
+		nextStack[targetIdx] = true
+		u, w := r.collectCallee(targetIdx, jobGrant, env, nextStack, depth+1)
+		warnings = append(warnings, w...)
+		for _, a := range u {
+			usage = appendUniqueAssumption(usage, a)
+		}
+	}
+	return usage, warnings
+}
+
+// localReusablePath parses same-repository reusable workflow references.
+func localReusablePath(uses string) (string, bool) {
+	uses = strings.TrimSpace(uses)
+	var rel string
+	switch {
+	case strings.HasPrefix(uses, "./"):
+		rel = strings.TrimPrefix(uses, "./")
+	case strings.HasPrefix(uses, "$/"):
+		rel = strings.TrimPrefix(uses, "$/")
+	default:
+		return "", false
+	}
+	if rel == "" || strings.Contains(rel, "@") {
+		return "", false
+	}
+	clean := path.Clean(rel)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", false
+	}
+	const prefix = ".github/workflows/"
+	if !strings.HasPrefix(clean, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(clean, prefix)
+	if rest == "" || strings.Contains(rest, "/") {
+		return "", false
+	}
+	return clean, true
+}
+
+func appendUniqueAssumption(list []model.OIDCAssumption, a model.OIDCAssumption) []model.OIDCAssumption {
+	for _, existing := range list {
+		if existing.Step == a.Step && existing.RoleARN == a.RoleARN && existing.Audience == a.Audience &&
+			existing.Environment == a.Environment && existing.SourceWorkflow == a.SourceWorkflow && existing.SourceJob == a.SourceJob {
+			return list
+		}
+	}
+	return append(list, a)
 }

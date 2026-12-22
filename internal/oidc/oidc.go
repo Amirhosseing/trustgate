@@ -102,15 +102,6 @@ func StatementAllowsAction(st model.Statement, action string) bool {
 	return false
 }
 
-func hasAny(list []string, want string) bool {
-	for _, v := range list {
-		if strings.EqualFold(strings.TrimSpace(v), want) {
-			return true
-		}
-	}
-	return false
-}
-
 // TargetsGitHubWebIdentity reports whether the statement allows GitHub OIDC web identity.
 func TargetsGitHubWebIdentity(st model.Statement) bool {
 	if !st.IsAllow() || !StatementAllowsAction(st, "sts:AssumeRoleWithWebIdentity") {
@@ -482,16 +473,6 @@ func GlobIntersect(a, b string, fold bool) bool {
 			continue
 		}
 		closure(state{ni, nj})
-	}
-	return false
-}
-
-// hasValueFold reports whether list contains value (case-insensitive).
-func hasValueFold(list []string, value string) bool {
-	for _, v := range list {
-		if strings.EqualFold(strings.TrimSpace(v), value) {
-			return true
-		}
 	}
 	return false
 }

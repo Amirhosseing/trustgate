@@ -17,8 +17,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.27.5"
           cache: true
@@ -33,8 +33,8 @@ jobs:
     name: offline examples demo (no network, no cloud credentials)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.27.5"
           cache: true
@@ -86,8 +86,22 @@ jobs:
           grep -q '```diff' fix.md
           grep -q 'flowchart LR' graph.mmd
           python3 -c "import json; d=json.load(open('fork-pr.sarif')); assert d['version']=='2.1.0' and len(d['runs'][0]['results'])==2; print('sarif ok')"
+      - name: Baseline scan suppresses existing findings
+        run: |
+          set -euo pipefail
+          ./bin/trustgate scan examples/wildcard-sub --repo acme/payments --context examples/wildcard-sub/context.json \
+            --out json --baseline wildcard-sub.json --fail-on high --output baseline-scan.json --now 2026-12-17T00:00:00Z
+          python3 - <<'PY'
+          import json
+          r = json.load(open('baseline-scan.json'))
+          assert r['summary']['new_findings'] == 0, r['summary']
+          assert r['summary']['existing_findings'] == 5, r['summary']
+          assert r['baseline']['existing'] == 5, r.get('baseline')
+          assert all(f.get('baseline') and f.get('status') == 'existing' for f in r['findings'])
+          print('baseline ok')
+          PY
       - name: Upload reports
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: trustgate-examples-demo
           path: |
@@ -99,3 +113,4 @@ jobs:
             fix.md
             graph.mmd
             explain.txt
+            baseline-scan.json

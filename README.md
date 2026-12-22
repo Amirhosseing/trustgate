@@ -24,14 +24,14 @@ No AWS credentials, no GitHub token and no network access are required for `scan
 
 | Capability | Details |
 |---|---|
-| **GitHub Actions parser** | `on` triggers, branch/tag filters, workflow/job `permissions`, `environment`, steps, `id-token: write`, `aws-actions/configure-aws-credentials`, `role-to-assume`, custom `audience`, `assume-role-with-web-identity` scripts, reusable-workflow warnings |
-| **Terraform HCL parser** | `aws_iam_role`, `jsonencode(...)`, heredocs, common `data.aws_iam_policy_document` blocks, `aws_iam_policy`, inline `aws_iam_role_policy`, role/policy attachments, managed policy ARNs, resource-reference resolution |
-| **CloudFormation parser** | JSON and YAML templates with `AWS::IAM::Role`, `AWS::IAM::Policy`, `AWS::IAM::RolePolicy`, `AWS::IAM::ManagedPolicy`; basic `Ref`/`GetAtt` resolution |
+| **GitHub Actions parser** | `on` triggers, branch/tag filters, workflow/job `permissions`, `environment`, steps, `id-token: write`, `aws-actions/configure-aws-credentials`, `role-to-assume`, custom `audience`, `assume-role-with-web-identity` scripts; same-repository reusable workflow calls (`./.github/workflows/...` and `$/.github/workflows/...`) resolved with nested calls, permission downgrade checks and cycle detection; cross-repo callees warned |
+| **Terraform HCL parser** | `aws_iam_role`, `jsonencode(...)`, heredocs, common `data.aws_iam_policy_document` blocks, `aws_iam_policy`, inline `aws_iam_role_policy`, role/policy attachments, managed policy ARNs, resource-reference resolution; top-level `variable` defaults and `locals` resolved across files, including `var.x`, `local.y` and string interpolation |
+| **CloudFormation parser** | JSON and YAML templates with `AWS::IAM::Role`, `AWS::IAM::Policy`, `AWS::IAM::RolePolicy`, `AWS::IAM::ManagedPolicy`; `Ref`/`Fn::GetAtt` resolution plus `Fn::Sub` (string or `[template, mapping]`, parameter defaults, resource refs/common attributes, `${!Literal}` escape) in policy documents, including YAML `!Sub`/`!Ref`/`!GetAtt` short forms |
 | **OIDC claim model** | GitHub `sub` formats (`ref:refs/heads/...`, `tags`, `environment`, `pull_request`), `aud`, condition operators (`StringEquals`, `StringLike`, ignore-case and `ForAnyValue`/`ForAllValues`/`IfExists` forms), wildcard-aware matching and glob intersection |
 | **Reachability graph** | repository → workflow → job → subject → role → policy, plus role → role `sts:AssumeRole` chains; Mermaid or JSON output |
 | **10 identity checks** | `TG-001` … `TG-010` (see [docs/checks.md](docs/checks.md)) with evidence and an explainable path for every finding |
 | **Least-privilege fixes** | Per-role unified diff of the trust policy (preserving non-GitHub statements) and job-level `id-token: write` permission guidance; review-only, never edits files |
-| **Reports** | Text, JSON (`trustgate.report/v1`), SARIF 2.1.0, Markdown, Mermaid |
+| **Reports** | Text, JSON (`trustgate.report/v1`), SARIF 2.1.0 with stable `partialFingerprints`, Markdown, Mermaid; `--baseline` diff marks existing findings and fails only on new ones |
 | **Optional evidence context** | Read-only `context` command fetches branches and environment protection rules via the GitHub API; `context.json` can also be written by hand |
 | **GitHub Action** | Composite action in [`action.yml`](action.yml) with SARIF output for code scanning |
 
@@ -67,6 +67,12 @@ go build -o bin/trustgate ./cmd/trustgate
 # Print the reachability graph
 ./bin/trustgate graph examples/cross-account-chain --repo acme/payments \
   --context examples/cross-account-chain/context.json
+
+# Compare against a previous JSON report: existing findings no longer fail the scan
+./bin/trustgate scan examples/wildcard-sub --repo acme/payments \
+  --context examples/wildcard-sub/context.json --out json --output baseline.json --fail-on none
+./bin/trustgate scan examples/wildcard-sub --repo acme/payments \
+  --context examples/wildcard-sub/context.json --baseline baseline.json --fail-on high
 ```
 
 Prebuilt binaries for Linux, macOS and Windows (amd64/arm64) are attached to each [GitHub Release](https://github.com/Amirhosseing/trustgate/releases), with `checksums.txt`.
@@ -113,18 +119,19 @@ Common flags for `scan`, `explain`, `graph`, `fix`:
 | `--out FORMAT` | `text` | `text`, `json`, `sarif`, `md`, `mermaid` |
 | `--output FILE` | stdout | Write report to a file |
 | `--fail-on LEVEL` | `high` | `critical`, `high`, `medium`, `low`, `none` |
+| `--baseline FILE` | none | Previous trustgate JSON report; findings already present are marked `baseline: true` / `status: "existing"` and excluded from the `--fail-on` threshold, while new findings determine the exit code |
 
-Exit codes: `0` success or no finding at/above `--fail-on`, `1` error, `2` findings at/above threshold. Flags may appear before or after the path.
+Exit codes: `0` success or no new finding at/above `--fail-on`, `1` error (including an unreadable/invalid baseline), `2` new findings at/above threshold. Flags may appear before or after the path.
 
-JSON reports use schema `trustgate.report/v1`; context files use `trustgate.context/v1`. Finding IDs are deterministic (`TG-00N-<8 hex>` from the rule and finding key).
+JSON reports use schema `trustgate.report/v1`; context files use `trustgate.context/v1`. Finding IDs are deterministic (`TG-00N-<8 hex>` from the rule and finding key) and are the baseline match key. Summary counts include `new_findings` and `existing_findings`; with `--baseline` the report also carries a `baseline` object (`new`, `existing`, `baseline_total`). All additions are backward compatible; existing fields keep their meaning.
 
 ### Example output
 
 ```text
-TrustGate 0.1.0 — CI-to-cloud identity trust audit
+TrustGate 0.2.0 — CI-to-cloud identity trust audit
 Repository: acme/payments (default branch: main)
 Context: provided
-Summary: workflows=1 jobs=1 oidc_jobs=1 roles=1 oidc_reachable_roles=1 reachability_paths=1 findings=2 (critical=2 high=0 medium=0 low=0)
+Summary: workflows=1 jobs=1 oidc_jobs=1 roles=1 oidc_reachable_roles=1 reachability_paths=1 findings=2 new=2 existing=0 (critical=2 high=0 medium=0 low=0)
 
 Findings:
   [CRITICAL] TG-003-f122fe59  Fork pull request can assume a cloud role
@@ -147,7 +154,7 @@ Findings:
 | [`TG-001`](docs/checks.md#tg-001) | high | Wildcard OIDC subject in role trust policy | No `sub` condition, wildcard `sub` (e.g. `repo:org/*`), or wildcard principal with web-identity action |
 | [`TG-002`](docs/checks.md#tg-002) | medium | Missing or misconfigured OIDC audience condition | No positive `aud` condition, wildcard `aud`, or `aud` that does not allow `sts.amazonaws.com` and is not used by a reachable custom-audience job |
 | [`TG-003`](docs/checks.md#tg-003) | critical / high | Fork pull request can assume a cloud role | PR job (`pull_request_target` → critical, `pull_request` → high) with OIDC write + role assumption matching a `pull_request` subject |
-| [`TG-004`](docs/checks.md#tg-004) | low | id-token: write granted without OIDC role assumption | Job with effective `id-token: write` and no recognized OIDC step (reusable-workflow calls are skipped with a warning) |
+| [`TG-004`](docs/checks.md#tg-004) | low | id-token: write granted without OIDC role assumption | Job with effective `id-token: write` and no recognized OIDC step (reusable-workflow caller jobs are skipped by this rule; same-repo callee usage is resolved for reachability/TG-003 and cross-repo callees warn) |
 | [`TG-005`](docs/checks.md#tg-005) | medium / high | Over-broad role policy permissions | Attached policy with wildcard actions/resources (excluding full-admin statements reported by `TG-010`); known broad managed policies such as `PowerUserAccess` and `IAMFullAccess` |
 | [`TG-006`](docs/checks.md#tg-006) | high / critical | CI-reachable role can chain to another role | OIDC-reachable role's identity policy allows `sts:AssumeRole` and the target trust permits the source role; critical if a chain reaches an administrator role |
 | [`TG-007`](docs/checks.md#tg-007) | medium | Cross-account trust relationship | Trust principal (AWS/federated ARN) belongs to an account other than the role's resolved account |
@@ -243,10 +250,10 @@ jobs:
   trustgate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: TrustGate scan
-        uses: Amirhosseing/trustgate@v0.1.0
+        uses: Amirhosseing/trustgate@v0.2.0
         with:
           path: .
           out: sarif
@@ -254,10 +261,11 @@ jobs:
           fail-on: high
           # repo: ${{ github.repository }}
           # context: context.json
+          # baseline: previous-trustgate-report.json
 
       - name: Upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
         with:
           sarif_file: trustgate.sarif
 ```
@@ -321,6 +329,7 @@ trustgate/
 │   ├── checks/                    # TG-001 .. TG-010 + finding metadata
 │   ├── fix/                       # least-privilege generator + unified diff
 │   ├── report/                    # text, JSON, SARIF, Markdown, Mermaid
+│   ├── baseline/                  # previous-report baseline matching and marking
 │   ├── scancontext/               # context file + read-only GitHub context fetcher
 │   ├── scan/                      # offline pipeline orchestration
 │   ├── selftest/                  # doctor fixtures
@@ -337,24 +346,29 @@ More detail in [docs/architecture.md](docs/architecture.md) and the parser/CI tr
 
 ## Limits and roadmap
 
-**Current limits (v0.1.0)**
+**Current limits (v0.2.0)**
 
 - GitHub Actions and AWS IAM (GitHub OIDC provider) only. GitLab CI, GCP Workload Identity Federation, Azure federated credentials and Vault JWT auth are not implemented.
-- Offline IaC only: Terraform `.tf` and CloudFormation; no live AWS import, no drift detection, no Terraform state, no modules.
-- Terraform supports literal values, `jsonencode`, heredocs, resource references and a common subset of `data.aws_iam_policy_document`; variables/locals/expressions that cannot be evaluated offline are warned about or produce `TrustError` on the role. `.tf.json` is not parsed.
-- CloudFormation intrinsic functions are only partially resolved (`Ref`, `Fn::GetAtt` in role lists); `Fn::Sub` policy documents are not evaluated.
-- Workflow job `if:` conditions, path filters and repository rulesets/required reviewers are not modeled; reusable-workflow callees are not resolved; expressions such as `${{ vars.ROLE }}` are not evaluated (warned).
+- Offline IaC only: Terraform `.tf` and CloudFormation; no live AWS import, no drift detection, no Terraform state, no modules and no `.tf.json`.
+- Terraform evaluation resolves top-level `variable` defaults and `locals` blocks across files, `var.x`/`local.y` references and string interpolation inside trust/identity policies and `data.aws_iam_policy_document`. Expressions that depend on resources, unknown variables (no default), modules or Terraform functions other than `jsonencode` remain unresolved and fail closed with warnings/`TrustError`; variables without defaults are not guessed. Locals are evaluated iteratively and unresolved ones are omitted.
+- CloudFormation `Fn::Sub` is evaluated inside IAM policy documents for string and `[template, mapping]` forms, parameter defaults, mapping values, `${Resource}`/common `${Resource.Attr}` values (IAM role `Arn`, S3 bucket `Arn`/`DomainName`, with `<unknown-account>` as the account placeholder), the `${!Literal}` escape and deterministic `AWS::Partition`/`AWS::URLSuffix`. `AWS::AccountId`, `AWS::Region`, stack pseudo parameters and other intrinsics (`Fn::Join`, `Fn::FindInMap`, `Fn::If`, etc.) are not resolved; unresolved placeholders stay literal and are warned about. YAML short forms `!Ref`, `!GetAtt`, `!Sub` and other tags are normalized to long-form intrinsics. Role ARNs synthesized from `${Role.Arn}` therefore keep TrustGate's unknown-account convention and do not provide cross-account evidence; use context `role_accounts` when needed.
+- GitHub Actions job `if:` conditions, path filters, `needs` and repository rulesets/required reviewers are not modeled; `${{ ... }}` expressions such as `${{ vars.ROLE }}` are not evaluated (warned).
+- Same-repository reusable workflow calls (`./.github/workflows/...` and `$/.github/workflows/...`) are resolved up to 10 levels with cycle detection, including callee job environments and permission downgrades. A calling job must grant `id-token: write` (explicit caller job/workflow permission) and a callee's explicit `permissions` block can only maintain or downgrade it; if the callee has no explicit permissions block it inherits the caller grant. Cross-repository calls (`owner/repo/.github/workflows/x.yml@ref`) are not resolved and produce a warning. Reusable workflows are also still parsed as standalone files with their own `workflow_call` trigger, which contributes an over-approximate `repo:OWNER/REPO:*` subject; inputs/`with:` values and `if:` conditions are not evaluated.
+- Baseline matching (`--baseline`) compares the deterministic finding ID (`TG-00N-<hash of rule + finding key>`). If a policy statement index, role ARN/workflow/job or other key ingredient changes, the finding gets a new ID and is treated as new; baseline files must be `trustgate.report/v1` JSON. Baseline marking affects TrustGate's own exit code/output, not GitHub code-scanning alert state; SARIF carries stable `partialFingerprints` (`trustgateFindingId`, `trustgateFindingKey`) for downstream deduplication.
+- Built-in policy profiles and a `--changed-only` git diff mode are not implemented yet (see Planned).
 - AWS managed policies are treated as opaque except for known names (`AdministratorAccess`, `PowerUserAccess`, `IAMFullAccess`).
 - Account resolution uses context, workflow ARNs or OIDC provider ARNs; a role with none of those has an unknown account and cross-account checks are skipped for it.
 - Non-GitHub OIDC providers, `NotAction`/`NotResource` and negated conditions are not modeled as allow paths; findings are reachability leads, not an IAM policy simulator.
 
 **Planned**
 
+- Built-in policy profiles (for example strict CI-to-cloud packs) and a `--changed-only` git diff scan mode.
+- Cross-repository reusable workflow resolution (ref/SHA pinned), workflow input/expression evaluation and `workflow_call` subject refinement.
 - GitLab CI and GCP/Azure/Vault OIDC providers.
 - Live read-only AWS import and drift detection.
 - SCP/permission-boundary reasoning and privilege-escalation paths.
 - OPA/Rego policy pack, autofix pull requests with signed evidence, policy packs (SLSA, golden paths).
-- Additional Terraform/CloudFormation coverage and reusable-workflow resolution.
+- Additional Terraform/CloudFormation coverage (`.tf.json`, modules, more intrinsics and computed attributes).
 
 See [CHANGELOG.md](CHANGELOG.md).
 
