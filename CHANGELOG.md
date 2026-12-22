@@ -4,6 +4,10 @@ All notable changes to TrustGate are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Changed
+
+- Release workflow now attests every archive and `checksums.txt` with GitHub build provenance (`actions/attest-build-provenance`, keyless OIDC); verify a downloaded archive with `gh attestation verify <archive> --repo Amirhosseing/trustgate` (applies to releases tagged after this change).
+
 ### Planned
 
 - Built-in policy profiles and `--changed-only` git diff scan mode.
