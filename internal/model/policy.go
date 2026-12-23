@@ -83,7 +83,21 @@ func (p *Principal) UnmarshalJSON(b []byte) error {
 			p.CanonicalUser = append(p.CanonicalUser, values...)
 		}
 	}
+	// {"AWS":"*"} / {"Federated":"*"} is equivalent to "Principal":"*" in IAM.
+	// Treat it as a wildcard principal so GitHub-OIDC checks and findings see it.
+	if containsExactStar(p.AWS) || containsExactStar(p.Federated) || containsExactStar(p.Service) || containsExactStar(p.CanonicalUser) {
+		p.Wildcard = true
+	}
 	return nil
+}
+
+func containsExactStar(list StringList) bool {
+	for _, v := range list {
+		if strings.TrimSpace(v) == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 // IsEmpty reports whether the principal has no values.
