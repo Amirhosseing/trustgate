@@ -1,0 +1,21 @@
+{
+  "version": "0.2.1",
+  "description": "Offline CI-to-cloud OIDC identity trust audit for GitHub Actions and AWS IAM",
+  "homepage": "https://github.com/Amirhosseing/trustgate",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_windows_amd64.zip",
+      "hash": "2ecaa3e6977a523e6dca3076484b350b42bafa23b462a19dc79de77a687ed1c8"
+    }
+  },
+  "extract_dir": "trustgate_0.2.1_windows_amd64",
+  "bin": "trustgate.exe",
+  "checkver": {
+    "github": "https://github.com/Amirhosseing/trustgate"
+  },
+  "autoupdate": {
+    "url": "https://github.com/Amirhosseing/trustgate/releases/download/v$version/trustgate_$version_windows_amd64.zip",
+    "extract_dir": "trustgate_$version_windows_amd64"
+  }
+}

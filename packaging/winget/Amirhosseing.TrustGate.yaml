@@ -1,0 +1,41 @@
+# Created with wingetcreate. The release workflow refreshes PackageVersion,
+# InstallerUrl, NestedInstallerFiles and InstallerSha256 from checksums.txt via
+# scripts/update_packaging.py. Submission to the winget repository is manual.
+PackageIdentifier: Amirhosseing.TrustGate
+PackageVersion: 0.2.1
+PackageLocale: en-US
+Publisher: Amirhosseing
+PublisherUrl: https://github.com/Amirhosseing
+PublisherSupportUrl: https://github.com/Amirhosseing/trustgate/issues
+PackageName: TrustGate
+PackageUrl: https://github.com/Amirhosseing/trustgate
+License: Apache-2.0
+LicenseUrl: https://github.com/Amirhosseing/trustgate/blob/main/LICENSE
+ShortDescription: Offline CI-to-cloud OIDC identity trust audit for GitHub Actions and AWS IAM
+Description: >-
+  TrustGate maps every path from a GitHub Actions workflow to AWS cloud
+  privilege through OIDC trust policies and role chains, then generates
+  least-privilege fixes. It parses workflows, Terraform HCL and CloudFormation
+  offline, without cloud credentials, network access or code execution.
+Moniker: trustgate
+Tags:
+  - security
+  - oidc
+  - github-actions
+  - aws
+  - iam
+  - devsecops
+  - static-analysis
+  - ci
+ReleaseNotesUrl: https://github.com/Amirhosseing/trustgate/releases/latest
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: trustgate_0.2.1_windows_amd64/trustgate.exe
+        PortableCommandAlias: trustgate
+    InstallerUrl: https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_windows_amd64.zip
+    InstallerSha256: 2ecaa3e6977a523e6dca3076484b350b42bafa23b462a19dc79de77a687ed1c8
+ManifestType: singleton
+ManifestVersion: 1.6.0

@@ -79,7 +79,20 @@ go build -o bin/trustgate ./cmd/trustgate
 
 Prebuilt binaries for Linux, macOS and Windows (amd64/arm64) are attached to each [GitHub Release](https://github.com/Amirhosseing/trustgate/releases), together with `checksums.txt`, a CycloneDX 1.5 SBOM (`*.cdx.json`) for every archive, GitHub build-provenance attestations and keyless cosign signatures (`*.sigstore.json`). See [Verifying releases](#verifying-releases).
 
-You can also run `go install github.com/Amirhosseing/trustgate/cmd/trustgate@latest`.
+The repository doubles as a Homebrew tap and a Scoop bucket for the latest release:
+
+```sh
+# macOS / Linux (Homebrew)
+brew tap Amirhosseing/trustgate https://github.com/Amirhosseing/trustgate && brew install trustgate
+
+# Windows (Scoop)
+scoop bucket add trustgate https://github.com/Amirhosseing/trustgate && scoop install trustgate
+
+# Any platform with Go 1.27.5+
+go install github.com/Amirhosseing/trustgate/cmd/trustgate@latest
+```
+
+For winget, the package manifest is maintained at [`packaging/winget/Amirhosseing.TrustGate.yaml`](packaging/winget/Amirhosseing.TrustGate.yaml). Winget catalog submission is manual (for example `wingetcreate submit` with that manifest) and is not automated by the release workflow. After each release, `scripts/update_packaging.py` refreshes the version, URLs and SHA-256 hashes in `Formula/trustgate.rb`, `bucket/trustgate.json` and the winget manifest.
 
 ### Verifying releases
 

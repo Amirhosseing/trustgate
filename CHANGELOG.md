@@ -4,6 +4,10 @@ All notable changes to TrustGate are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Changed
+
+- **Distribution packaging**: added a Homebrew formula (`Formula/trustgate.rb`), a Scoop bucket manifest (`bucket/trustgate.json`) and a winget singleton manifest (`packaging/winget/Amirhosseing.TrustGate.yaml`) for v0.2.1, plus `scripts/update_packaging.py` to refresh versions, URLs and SHA-256 hashes from `checksums.txt`. After publishing a release, the release workflow commits refreshed manifests back to `main`; winget catalog submission remains manual.
+
 ### Planned
 
 - Built-in policy profiles and `--changed-only` git diff scan mode.
