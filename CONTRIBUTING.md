@@ -28,7 +28,14 @@ go vet ./...
 go run ./cmd/trustgate doctor
 ```
 
+`go test ./...` also validates the committed example reports in `schemas/examples/` against the published JSON Schema `schemas/trustgate.report.v1.schema.json` through the stdlib-only validator in `internal/schemacheck`. If you change the JSON report format, update the schema and regenerate the examples (see [`schemas/README.md`](schemas/README.md)) in the same pull request.
+
 `doctor` runs the offline self-test: synthetic Terraform + three workflows that must trigger all 10 checks with exactly 10 findings (3 critical, 2 high, 3 medium, 2 low), plus a benign fixture that must produce zero findings.
+
+### Scripts and workflows
+
+- `scripts/make-sbom.py` generates CycloneDX 1.5 JSON SBOMs for release archives and rewrites `checksums.txt`; it must stay standard-library-only. Smoke-test it with `python -X utf8 -m py_compile scripts/make-sbom.py` and by running it against a temporary `dist/` directory containing small `.tar.gz`/`.zip` archives (verify valid JSON, deterministic output on a second run, and `sha256sum -c checksums.txt`).
+- Workflow files under `.github/workflows/` must keep actions pinned to full commit SHAs with a version comment; validate YAML syntax (for example with PyYAML) before pushing.
 
 ## Repository layout
 
@@ -47,8 +54,12 @@ go run ./cmd/trustgate doctor
 | `internal/scancontext/` | Context file + read-only GitHub context fetcher |
 | `internal/scan/` | Offline pipeline |
 | `internal/selftest/` | Doctor fixtures |
+| `internal/schemacheck/` | Stdlib JSON Schema validator + report example tests |
 | `examples/` | Vulnerable demo repositories with expected findings |
+| `schemas/` | `trustgate.report/v1` JSON Schema, docs and example reports |
 | `docs/` | Checks, context, architecture, threat model |
+| `scripts/` | `build-release.sh`, `make-sbom.py` |
+| `.github/workflows/` | CI, CodeQL, OpenSSF Scorecard, release |
 | `action.yml` | Composite GitHub Action |
 
 ## Adding a check

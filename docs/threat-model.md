@@ -71,7 +71,7 @@ There is no execution of hooks, scripts, expressions or binaries from scanned fi
 - It does not validate whether your actual AWS account matches the IaC files, nor whether the OIDC provider exists or has the right client-ID/thumbprint configuration.
 - It does not simulate SCPs, permission boundaries, session policies, resource policies, `Deny` statements, `NotAction`/`NotResource` semantics, AWS condition keys other than GitHub `sub`/`aud`, or AWS managed policies beyond a small known-name list.
 - It does not verify that a workflow's `if:` conditions, branch protection, environment approvals or required reviewers actually hold at runtime.
-- It does not cover GitLab CI, GCP, Azure, Vault, Kubernetes, or non-GitHub OIDC issuers in v0.2.0.
+- It does not cover GitLab CI, GCP, Azure, Vault, Kubernetes, or non-GitHub OIDC issuers in v0.2.1.
 - It does not resolve cross-repository reusable workflows, Terraform modules, or CloudFormation pseudo parameters such as `AWS::AccountId`/`AWS::Region`.
 - It does not inspect secrets or redact arbitrary secrets in policy JSON; do not commit real secrets to IaC files.
 

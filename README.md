@@ -3,6 +3,8 @@
 **Map every path from a CI workflow to cloud privilege — then generate the least-privilege fix.**
 
 [![CI](https://github.com/Amirhosseing/trustgate/actions/workflows/ci.yml/badge.svg)](https://github.com/Amirhosseing/trustgate/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Amirhosseing/trustgate/actions/workflows/codeql.yml/badge.svg)](https://github.com/Amirhosseing/trustgate/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Amirhosseing/trustgate/badge)](https://scorecard.dev/viewer/?uri=github.com/Amirhosseing/trustgate)
 [![Release](https://img.shields.io/github/v/release/Amirhosseing/trustgate)](https://github.com/Amirhosseing/trustgate/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go 1.27.5+](https://img.shields.io/badge/Go-1.27.5%2B-00ADD8?logo=go&logoColor=white)](go.mod)
@@ -75,9 +77,25 @@ go build -o bin/trustgate ./cmd/trustgate
   --context examples/wildcard-sub/context.json --baseline baseline.json --fail-on high
 ```
 
-Prebuilt binaries for Linux, macOS and Windows (amd64/arm64) are attached to each [GitHub Release](https://github.com/Amirhosseing/trustgate/releases), with `checksums.txt`.
+Prebuilt binaries for Linux, macOS and Windows (amd64/arm64) are attached to each [GitHub Release](https://github.com/Amirhosseing/trustgate/releases), together with `checksums.txt`, a CycloneDX 1.5 SBOM (`*.cdx.json`) for every archive, GitHub build-provenance attestations and keyless cosign signatures (`*.sigstore.json`). See [Verifying releases](#verifying-releases).
 
 You can also run `go install github.com/Amirhosseing/trustgate/cmd/trustgate@latest`.
+
+### Verifying releases
+
+Every release asset (each archive, its `*.cdx.json` SBOM and `checksums.txt`) carries a GitHub build-provenance attestation and a keyless cosign signature bundle named `<asset>.sigstore.json`. Download the asset you want to use plus `checksums.txt` and the matching `.sigstore.json` bundle, then verify:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+
+gh attestation verify <archive> --repo Amirhosseing/trustgate
+
+cosign verify-blob --bundle <archive>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/trustgate/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <archive>
+```
+
+Replace `<archive>` with the downloaded file (for example `trustgate_0.2.1_linux_amd64.tar.gz`) and `<tag>` with the release tag (for example `v0.2.1`). The same commands verify the SBOM (`trustgate_0.2.1_linux_amd64.cdx.json`) and `checksums.txt` with their own `.sigstore.json` bundles. `gh attestation verify` requires the GitHub CLI; `cosign` v2.2+ or v3 is required. These protections are active now: the release workflow generates the SBOMs, attests provenance, signs every asset, and verifies provenance and signatures before publishing. [OpenSSF Scorecard](https://scorecard.dev/viewer/?uri=github.com/Amirhosseing/trustgate) and [CodeQL](https://github.com/Amirhosseing/trustgate/actions/workflows/codeql.yml) also run in CI.
 
 For your own repository:
 
@@ -123,12 +141,12 @@ Common flags for `scan`, `explain`, `graph`, `fix`:
 
 Exit codes: `0` success or no new finding at/above `--fail-on`, `1` error (including an unreadable/invalid baseline), `2` new findings at/above threshold. Flags may appear before or after the path.
 
-JSON reports use schema `trustgate.report/v1`; context files use `trustgate.context/v1`. Finding IDs are deterministic (`TG-00N-<8 hex>` from the rule and finding key) and are the baseline match key. Summary counts include `new_findings` and `existing_findings`; with `--baseline` the report also carries a `baseline` object (`new`, `existing`, `baseline_total`). All additions are backward compatible; existing fields keep their meaning.
+JSON reports use schema `trustgate.report/v1`, described by the published JSON Schema [`schemas/trustgate.report.v1.schema.json`](schemas/trustgate.report.v1.schema.json) (see [`schemas/README.md`](schemas/README.md)); `go test ./...` validates real example reports against it. Context files use `trustgate.context/v1`. Finding IDs are deterministic (`TG-00N-<8 hex>` from the rule and finding key) and are the baseline match key. Summary counts include `new_findings` and `existing_findings`; with `--baseline` the report also carries a `baseline` object (`new`, `existing`, `baseline_total`). All additions are backward compatible; existing fields keep their meaning.
 
 ### Example output
 
 ```text
-TrustGate 0.2.0 — CI-to-cloud identity trust audit
+TrustGate 0.2.1 — CI-to-cloud identity trust audit
 Repository: acme/payments (default branch: main)
 Context: provided
 Summary: workflows=1 jobs=1 oidc_jobs=1 roles=1 oidc_reachable_roles=1 reachability_paths=1 findings=2 new=2 existing=0 (critical=2 high=0 medium=0 low=0)
@@ -253,7 +271,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: TrustGate scan
-        uses: Amirhosseing/trustgate@v0.2.0
+        uses: Amirhosseing/trustgate@v0.2.1
         with:
           path: .
           out: sarif
@@ -333,11 +351,15 @@ trustgate/
 │   ├── scancontext/               # context file + read-only GitHub context fetcher
 │   ├── scan/                      # offline pipeline orchestration
 │   ├── selftest/                  # doctor fixtures
+│   ├── schemacheck/               # stdlib JSON Schema validator + report tests
 │   └── version/
 ├── examples/                      # fork-pr-admin, wildcard-sub, cross-account-chain
+├── schemas/                       # trustgate.report/v1 JSON Schema + example reports
 ├── docs/                          # checks, context, architecture, threat model
 ├── action.yml
-└── scripts/build-release.sh
+├── scripts/
+│   ├── build-release.sh
+│   └── make-sbom.py               # CycloneDX 1.5 SBOM generator (stdlib only)
 ```
 
 More detail in [docs/architecture.md](docs/architecture.md) and the parser/CI trust assumptions in [docs/threat-model.md](docs/threat-model.md).
@@ -346,7 +368,7 @@ More detail in [docs/architecture.md](docs/architecture.md) and the parser/CI tr
 
 ## Limits and roadmap
 
-**Current limits (v0.2.0)**
+**Current limits (v0.2.1)**
 
 - GitHub Actions and AWS IAM (GitHub OIDC provider) only. GitLab CI, GCP Workload Identity Federation, Azure federated credentials and Vault JWT auth are not implemented.
 - Offline IaC only: Terraform `.tf` and CloudFormation; no live AWS import, no drift detection, no Terraform state, no modules and no `.tf.json`.

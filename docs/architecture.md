@@ -101,7 +101,7 @@ Chains start from OIDC-reachable roles and are enumerated depth-first up to 4 ed
 ```json
 {
   "schema": "trustgate.report/v1",
-  "tool": {"name": "trustgate", "version": "0.2.0"},
+  "tool": {"name": "trustgate", "version": "0.2.1"},
   "generated_at": "2026-12-17T00:00:00Z",
   "repository": {"owner": "acme", "name": "payments", "default_branch": "main"},
   "summary": {

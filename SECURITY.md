@@ -4,10 +4,24 @@
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes (alpha) |
-| < 0.1 | No |
+| 0.2.x | Yes (alpha) |
+| < 0.2 | No |
 
 TrustGate is alpha software. Fixes are applied to the latest release and `main`.
+
+## Release assets and verification
+
+Every release asset (each archive, its CycloneDX 1.5 SBOM `*.cdx.json`, and `checksums.txt`) is covered by a GitHub build-provenance attestation and a keyless cosign signature bundle (`<asset>.sigstore.json`). The release workflow verifies both before publishing, and the same checks can be run locally:
+
+```sh
+sha256sum -c checksums.txt --ignore-missing
+gh attestation verify <asset> --repo Amirhosseing/trustgate
+cosign verify-blob --bundle <asset>.sigstore.json \
+  --certificate-identity "https://github.com/Amirhosseing/trustgate/.github/workflows/release.yml@refs/tags/<tag>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>
+```
+
+See [Verifying releases](README.md#verifying-releases) for the full walkthrough. Report suspected supply-chain or workflow issues through the private vulnerability reporting process described under "Reporting a vulnerability" below.
 
 ## Reporting a vulnerability
 
