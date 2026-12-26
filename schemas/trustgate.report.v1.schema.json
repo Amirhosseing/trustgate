@@ -1,0 +1,373 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Amirhosseing/trustgate/blob/main/schemas/trustgate.report.v1.schema.json",
+  "title": "TrustGate scan report (trustgate.report/v1)",
+  "description": "Machine-readable scan report emitted by `trustgate scan --out json` (report.SchemaV1 = \"trustgate.report/v1\"). Unknown properties are allowed for forward compatibility.",
+  "type": "object",
+  "required": [
+    "schema",
+    "tool",
+    "generated_at",
+    "repository",
+    "summary",
+    "findings",
+    "roles",
+    "reachability",
+    "context_used"
+  ],
+  "properties": {
+    "schema": {
+      "const": "trustgate.report/v1"
+    },
+    "tool": {
+      "$ref": "#/$defs/tool"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "repository": {
+      "$ref": "#/$defs/repository"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/resolved_role"
+      }
+    },
+    "reachability": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/reach_edge"
+      }
+    },
+    "assume_edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/assume_edge"
+      }
+    },
+    "unresolved_roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unresolved_role"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "context_used": {
+      "type": "boolean"
+    },
+    "baseline": {
+      "$ref": "#/$defs/baseline"
+    }
+  },
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "repository": {
+      "type": "object",
+      "required": ["owner", "name"],
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "default_branch": {
+          "type": "string"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "workflows",
+        "jobs",
+        "oidc_jobs",
+        "roles",
+        "oidc_reachable_roles",
+        "findings",
+        "new_findings",
+        "existing_findings",
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info",
+        "reachability_paths",
+        "assume_role_edges",
+        "unresolved_role_refs"
+      ],
+      "properties": {
+        "workflows": {"$ref": "#/$defs/count"},
+        "jobs": {"$ref": "#/$defs/count"},
+        "oidc_jobs": {"$ref": "#/$defs/count"},
+        "roles": {"$ref": "#/$defs/count"},
+        "oidc_reachable_roles": {"$ref": "#/$defs/count"},
+        "findings": {"$ref": "#/$defs/count"},
+        "new_findings": {"$ref": "#/$defs/count"},
+        "existing_findings": {"$ref": "#/$defs/count"},
+        "critical": {"$ref": "#/$defs/count"},
+        "high": {"$ref": "#/$defs/count"},
+        "medium": {"$ref": "#/$defs/count"},
+        "low": {"$ref": "#/$defs/count"},
+        "info": {"$ref": "#/$defs/count"},
+        "reachability_paths": {"$ref": "#/$defs/count"},
+        "assume_role_edges": {"$ref": "#/$defs/count"},
+        "unresolved_role_refs": {"$ref": "#/$defs/count"}
+      }
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "severity": {
+      "enum": ["critical", "high", "medium", "low", "info"]
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "id",
+        "rule_id",
+        "title",
+        "severity",
+        "key",
+        "message",
+        "recommendation"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^TG-[0-9]{3}-[0-9a-f]{8}$"
+        },
+        "rule_id": {
+          "type": "string",
+          "pattern": "^TG-[0-9]{3}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/severity"
+        },
+        "key": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "role_arn": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "baseline": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": ["new", "existing"]
+        }
+      }
+    },
+    "resolved_role": {
+      "type": "object",
+      "required": ["name", "arn", "source", "oidc_reachable", "assumable_by_ci"],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "account": {
+          "type": "string"
+        },
+        "arn": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "oidc_reachable": {
+          "type": "boolean"
+        },
+        "assumable_by_ci": {
+          "type": "boolean"
+        }
+      }
+    },
+    "matched_subject": {
+      "type": "object",
+      "required": ["pattern", "event"],
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        }
+      }
+    },
+    "reach_edge": {
+      "type": "object",
+      "required": [
+        "workflow",
+        "job",
+        "role_name",
+        "role_arn",
+        "statement_index",
+        "subjects",
+        "audience"
+      ],
+      "properties": {
+        "workflow": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "role_name": {
+          "type": "string"
+        },
+        "role_arn": {
+          "type": "string"
+        },
+        "role_account": {
+          "type": "string"
+        },
+        "statement_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/matched_subject"
+          }
+        },
+        "audience": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        }
+      }
+    },
+    "assume_edge": {
+      "type": "object",
+      "required": [
+        "from_arn",
+        "to_arn",
+        "from_name",
+        "to_name",
+        "statement_index",
+        "evidence",
+        "cross_account"
+      ],
+      "properties": {
+        "from_arn": {
+          "type": "string"
+        },
+        "to_arn": {
+          "type": "string"
+        },
+        "from_name": {
+          "type": "string"
+        },
+        "to_name": {
+          "type": "string"
+        },
+        "statement_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "cross_account": {
+          "type": "boolean"
+        }
+      }
+    },
+    "unresolved_role": {
+      "type": "object",
+      "required": ["workflow", "job", "role_arn"],
+      "properties": {
+        "workflow": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "role_arn": {
+          "type": "string"
+        }
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "required": ["new", "existing", "baseline_total"],
+      "properties": {
+        "new": {"$ref": "#/$defs/count"},
+        "existing": {"$ref": "#/$defs/count"},
+        "baseline_total": {"$ref": "#/$defs/count"}
+      }
+    }
+  }
+}

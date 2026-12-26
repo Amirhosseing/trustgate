@@ -1,0 +1,213 @@
+{
+  "schema": "trustgate.report/v1",
+  "tool": {
+    "name": "trustgate",
+    "version": "0.2.1"
+  },
+  "generated_at": "2026-12-17T00:00:00Z",
+  "repository": {
+    "owner": "acme",
+    "name": "payments",
+    "default_branch": "main"
+  },
+  "summary": {
+    "workflows": 1,
+    "jobs": 2,
+    "oidc_jobs": 1,
+    "roles": 1,
+    "oidc_reachable_roles": 1,
+    "findings": 5,
+    "new_findings": 0,
+    "existing_findings": 5,
+    "critical": 0,
+    "high": 2,
+    "medium": 2,
+    "low": 1,
+    "info": 0,
+    "reachability_paths": 1,
+    "assume_role_edges": 0,
+    "unresolved_role_refs": 0
+  },
+  "findings": [
+    {
+      "id": "TG-001-c3e0f23f",
+      "rule_id": "TG-001",
+      "title": "Wildcard OIDC subject in role trust policy",
+      "severity": "high",
+      "key": "arn:aws:iam::111122223333:role/wildcard-deploy|stmt:0",
+      "role": "wildcard-deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/wildcard-deploy",
+      "message": "role arn:aws:iam::111122223333:role/wildcard-deploy trust trust statement #1 allows wildcard sub value(s): repo:acme/payments:*",
+      "evidence": [
+        "StringLike token.actions.githubusercontent.com:sub = repo:acme/payments:*",
+        "role source: infra/main.tf: aws_iam_role.wildcard_deploy"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/wildcard-deploy",
+        "trust statement #1"
+      ],
+      "recommendation": "Constrain sub with StringEquals to exact subjects (for example repo:ORG/REPO:ref:refs/heads/main or repo:ORG/REPO:environment:prod) and keep aud constrained to sts.amazonaws.com.",
+      "tags": [
+        "oidc",
+        "iam",
+        "trust-policy",
+        "wildcard"
+      ],
+      "baseline": true,
+      "status": "existing"
+    },
+    {
+      "id": "TG-008-a1056061",
+      "rule_id": "TG-008",
+      "title": "OIDC role trusts an unprotected environment",
+      "severity": "high",
+      "key": "arn:aws:iam::111122223333:role/wildcard-deploy|env:prod|.github/workflows/deploy.yml|deploy",
+      "role": "wildcard-deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/wildcard-deploy",
+      "workflow": ".github/workflows/deploy.yml",
+      "job": "deploy",
+      "message": "role arn:aws:iam::111122223333:role/wildcard-deploy can be assumed by job deploy in .github/workflows/deploy.yml through environment \"prod\", which context reports as unprotected",
+      "evidence": [
+        "environment: prod",
+        "context: no protection rules or deployment branch policy",
+        "role: arn:aws:iam::111122223333:role/wildcard-deploy",
+        "trust statement #1"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "workflow:.github/workflows/deploy.yml",
+        "job:deploy",
+        "environment:prod",
+        "role:arn:aws:iam::111122223333:role/wildcard-deploy"
+      ],
+      "recommendation": "Add required reviewers and a deployment branch policy to the environment, or stop trusting environment subjects from an unprotected environment.",
+      "tags": [
+        "oidc",
+        "github-actions",
+        "environment"
+      ],
+      "baseline": true,
+      "status": "existing"
+    },
+    {
+      "id": "TG-002-2750979d",
+      "rule_id": "TG-002",
+      "title": "Missing or misconfigured OIDC audience condition",
+      "severity": "medium",
+      "key": "arn:aws:iam::111122223333:role/wildcard-deploy|stmt:0",
+      "role": "wildcard-deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/wildcard-deploy",
+      "message": "role arn:aws:iam::111122223333:role/wildcard-deploy trust trust statement #1 does not constrain the aud claim",
+      "evidence": [
+        "no positive aud condition",
+        "role source: infra/main.tf: aws_iam_role.wildcard_deploy"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/wildcard-deploy",
+        "trust statement #1"
+      ],
+      "recommendation": "Add a StringEquals condition for token.actions.githubusercontent.com:aud with value sts.amazonaws.com (or the exact custom audience used by the job).",
+      "tags": [
+        "oidc",
+        "iam",
+        "audience"
+      ],
+      "baseline": true,
+      "status": "existing"
+    },
+    {
+      "id": "TG-005-a136f3ad",
+      "rule_id": "TG-005",
+      "title": "Over-broad role policy permissions",
+      "severity": "medium",
+      "key": "arn:aws:iam::111122223333:role/wildcard-deploy|policy:0|stmt:0",
+      "role": "wildcard-deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/wildcard-deploy",
+      "message": "role arn:aws:iam::111122223333:role/wildcard-deploy policy \"deploy-bucket\" allows wildcard actions s3:* on resources arn:aws:s3:::acme-prod-artifacts/*",
+      "evidence": [
+        "policy: deploy-bucket",
+        "actions: s3:*",
+        "resources: arn:aws:s3:::acme-prod-artifacts/*"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/wildcard-deploy",
+        "policy:deploy-bucket",
+        "statement #1"
+      ],
+      "recommendation": "Replace wildcard actions/resources with the specific actions and ARNs the workload needs; scope resource wildcards to required prefixes or paths.",
+      "tags": [
+        "iam",
+        "permissions",
+        "least-privilege"
+      ],
+      "baseline": true,
+      "status": "existing"
+    },
+    {
+      "id": "TG-004-449878f3",
+      "rule_id": "TG-004",
+      "title": "id-token: write granted without OIDC role assumption",
+      "severity": "low",
+      "key": ".github/workflows/deploy.yml|notify",
+      "workflow": ".github/workflows/deploy.yml",
+      "job": "notify",
+      "message": "job notify in .github/workflows/deploy.yml grants id-token: write but has no OIDC role-assumption step",
+      "evidence": [
+        "permissions.id-token: write",
+        "steps: 1"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "workflow:.github/workflows/deploy.yml",
+        "job:notify",
+        "permissions: id-token=write"
+      ],
+      "recommendation": "Remove id-token: write or move it to the job that actually assumes a role; grant only the permissions the job needs (for example contents: read).",
+      "tags": [
+        "github-actions",
+        "permissions",
+        "least-privilege"
+      ],
+      "baseline": true,
+      "status": "existing"
+    }
+  ],
+  "roles": [
+    {
+      "name": "wildcard-deploy",
+      "account": "111122223333",
+      "arn": "arn:aws:iam::111122223333:role/wildcard-deploy",
+      "source": "infra/main.tf: aws_iam_role.wildcard_deploy",
+      "oidc_reachable": true,
+      "assumable_by_ci": true
+    }
+  ],
+  "reachability": [
+    {
+      "workflow": ".github/workflows/deploy.yml",
+      "job": "deploy",
+      "step": "step-2",
+      "role_name": "wildcard-deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/wildcard-deploy",
+      "role_account": "111122223333",
+      "statement_index": 0,
+      "subjects": [
+        {
+          "pattern": "repo:acme/payments:environment:prod",
+          "event": "push"
+        }
+      ],
+      "audience": "sts.amazonaws.com",
+      "environment": "prod"
+    }
+  ],
+  "context_used": true,
+  "baseline": {
+    "new": 0,
+    "existing": 5,
+    "baseline_total": 5
+  }
+}

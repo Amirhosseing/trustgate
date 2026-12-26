@@ -1,0 +1,160 @@
+{
+  "schema": "trustgate.report/v1",
+  "tool": {
+    "name": "trustgate",
+    "version": "0.2.1"
+  },
+  "generated_at": "2026-12-17T00:00:00Z",
+  "repository": {
+    "owner": "acme",
+    "name": "payments",
+    "default_branch": "main"
+  },
+  "summary": {
+    "workflows": 1,
+    "jobs": 1,
+    "oidc_jobs": 1,
+    "roles": 2,
+    "oidc_reachable_roles": 1,
+    "findings": 3,
+    "new_findings": 3,
+    "existing_findings": 0,
+    "critical": 1,
+    "high": 1,
+    "medium": 1,
+    "low": 0,
+    "info": 0,
+    "reachability_paths": 1,
+    "assume_role_edges": 1,
+    "unresolved_role_refs": 0
+  },
+  "findings": [
+    {
+      "id": "TG-006-13623922",
+      "rule_id": "TG-006",
+      "title": "CI-reachable role can chain to another role",
+      "severity": "critical",
+      "key": "arn:aws:iam::111122223333:role/ci-runner -\u003e arn:aws:iam::222233334444:role/prod-admin",
+      "role": "prod-admin",
+      "role_arn": "arn:aws:iam::222233334444:role/prod-admin",
+      "message": "CI-reachable role arn:aws:iam::111122223333:role/ci-runner can assume arn:aws:iam::222233334444:role/prod-admin through 1 role chain step(s) (reaches an administrator role)",
+      "evidence": [
+        "trust statement #1 of arn:aws:iam::222233334444:role/prod-admin permits arn:aws:iam::111122223333:role/ci-runner; policy \"promote-production\" (infra/main.tf: aws_iam_role_policy.ci_promote) allows sts:AssumeRole on arn:aws:iam::222233334444:role/prod-admin"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "workflow:.github/workflows/release.yml",
+        "job:promote",
+        "subject:repo:acme/payments:ref:refs/heads/main",
+        "role:arn:aws:iam::111122223333:role/ci-runner",
+        "assume:arn:aws:iam::111122223333:role/ci-runner -\u003e arn:aws:iam::222233334444:role/prod-admin (trust statement #1)"
+      ],
+      "recommendation": "Remove sts:AssumeRole from CI roles or narrow both the source identity policy and the target trust policy to the exact source role ARN with external ID/conditions. Give the workload a directly trusted, least-privilege role instead.",
+      "tags": [
+        "oidc",
+        "iam",
+        "role-chaining",
+        "privilege-escalation"
+      ]
+    },
+    {
+      "id": "TG-010-eab5ae6e",
+      "rule_id": "TG-010",
+      "title": "Administrator policy attached to role",
+      "severity": "high",
+      "key": "arn:aws:iam::222233334444:role/prod-admin|policy:0",
+      "role": "prod-admin",
+      "role_arn": "arn:aws:iam::222233334444:role/prod-admin",
+      "message": "role arn:aws:iam::222233334444:role/prod-admin has AdministratorAccess attached",
+      "evidence": [
+        "managed policy: arn:aws:iam::aws:policy/AdministratorAccess",
+        "source: infra/main.tf: aws_iam_role.prod_admin"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::222233334444:role/prod-admin",
+        "policy:AdministratorAccess"
+      ],
+      "recommendation": "Remove AdministratorAccess or the full-admin statement and replace it with the minimal actions and resource ARNs required. Split administrative workflows into a separate, tightly trusted role.",
+      "tags": [
+        "iam",
+        "admin",
+        "least-privilege"
+      ]
+    },
+    {
+      "id": "TG-007-20409585",
+      "rule_id": "TG-007",
+      "title": "Cross-account trust relationship",
+      "severity": "medium",
+      "key": "arn:aws:iam::222233334444:role/prod-admin|stmt:0",
+      "role": "prod-admin",
+      "role_arn": "arn:aws:iam::222233334444:role/prod-admin",
+      "message": "role arn:aws:iam::222233334444:role/prod-admin (222233334444) trust trust statement #1 allows principal(s) in external account(s) 111122223333",
+      "evidence": [
+        "principal: arn:aws:iam::111122223333:role/ci-runner",
+        "role account: 222233334444",
+        "role source: infra/main.tf: aws_iam_role.prod_admin"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::222233334444:role/prod-admin",
+        "trust statement #1"
+      ],
+      "recommendation": "Confirm the external account is owned by the organization and required. Narrow the principal to a specific role ARN, add aws:PrincipalArn or external ID conditions and review on a schedule.",
+      "tags": [
+        "iam",
+        "trust-policy",
+        "cross-account"
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "name": "ci-runner",
+      "account": "111122223333",
+      "arn": "arn:aws:iam::111122223333:role/ci-runner",
+      "source": "infra/main.tf: aws_iam_role.ci_runner",
+      "oidc_reachable": true,
+      "assumable_by_ci": true
+    },
+    {
+      "name": "prod-admin",
+      "account": "222233334444",
+      "arn": "arn:aws:iam::222233334444:role/prod-admin",
+      "source": "infra/main.tf: aws_iam_role.prod_admin",
+      "oidc_reachable": false,
+      "assumable_by_ci": false
+    }
+  ],
+  "reachability": [
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "promote",
+      "step": "step-2",
+      "role_name": "ci-runner",
+      "role_arn": "arn:aws:iam::111122223333:role/ci-runner",
+      "role_account": "111122223333",
+      "statement_index": 0,
+      "subjects": [
+        {
+          "pattern": "repo:acme/payments:ref:refs/heads/main",
+          "event": "push"
+        }
+      ],
+      "audience": "sts.amazonaws.com"
+    }
+  ],
+  "assume_edges": [
+    {
+      "from_arn": "arn:aws:iam::111122223333:role/ci-runner",
+      "to_arn": "arn:aws:iam::222233334444:role/prod-admin",
+      "from_name": "ci-runner",
+      "to_name": "prod-admin",
+      "statement_index": 0,
+      "evidence": "policy \"promote-production\" (infra/main.tf: aws_iam_role_policy.ci_promote) allows sts:AssumeRole on arn:aws:iam::222233334444:role/prod-admin",
+      "cross_account": true
+    }
+  ],
+  "context_used": true
+}
