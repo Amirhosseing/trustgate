@@ -45,8 +45,26 @@ type customerPolicy struct {
 	docErr string
 }
 
-// ParseDir parses all .tf files under root (recursively, skipping vendor/build dirs).
+// ParseDir parses all .tf files under root (recursively, skipping vendor/build dirs)
+// and returns AWS IAM roles plus warnings. Use ParseFacts to also obtain GCP
+// Workload Identity Federation and Azure federated credential facts.
 func ParseDir(root string) ([]model.Role, []string, error) {
+	facts, err := ParseFacts(root)
+	return facts.Roles, facts.Warnings, err
+}
+
+// ParseFacts parses all .tf files under root and returns AWS IAM roles plus
+// GCP/Azure federated identity facts and warnings.
+func ParseFacts(root string) (Facts, error) {
+	facts, err := parseFacts(root)
+	if err != nil {
+		return facts, err
+	}
+	return facts, nil
+}
+
+func parseFacts(root string) (Facts, error) {
+	var facts Facts
 	var warnings []string
 	var paths []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
@@ -65,7 +83,7 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, warnings, err
+		return facts, err
 	}
 	sort.Strings(paths)
 
@@ -79,7 +97,7 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return nil, warnings, err
+			return facts, err
 		}
 		f, diags := hclsyntax.ParseConfig(data, rel, hcl.Pos{Line: 1, Column: 1})
 		if diags.HasErrors() {
@@ -143,6 +161,10 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 		ctx.Variables = variables
 	}
 	warnings = append(warnings, dataWarnings...)
+
+	// Non-AWS federated identity facts (GCP WIF, Azure federated credentials).
+	fedFacts, fedWarnings := parseFederationResources(resources, ctx)
+	warnings = append(warnings, fedWarnings...)
 
 	rolesByKey := map[string]*model.Role{}
 	var roles []*model.Role
@@ -319,7 +341,15 @@ func ParseDir(root string) ([]model.Role, []string, error) {
 		}
 		return out[i].Name < out[j].Name
 	})
-	return out, warnings, nil
+	facts.Roles = out
+	facts.GCPProviders = fedFacts.GCPProviders
+	facts.GCPServiceAccounts = fedFacts.GCPServiceAccounts
+	facts.GCPBindings = fedFacts.GCPBindings
+	facts.AzureIdentities = fedFacts.AzureIdentities
+	facts.AzureFederatedCredentials = fedFacts.AzureFederatedCredentials
+	facts.AzureRoleAssignments = fedFacts.AzureRoleAssignments
+	facts.Warnings = warnings
+	return facts, nil
 }
 
 func baseEvalContext() *hcl.EvalContext {

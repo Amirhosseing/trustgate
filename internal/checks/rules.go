@@ -1,4 +1,4 @@
-// Package checks evaluates the ten TrustGate identity-trust rules over the
+// Package checks evaluates the thirteen TrustGate identity-trust rules over the
 // normalized model and reachability graph. It performs no network or file I/O.
 package checks
 
@@ -32,6 +32,9 @@ type Finding struct {
 	Baseline bool `json:"baseline,omitempty"`
 	// Status is "new" or "existing" when a baseline was applied.
 	Status string `json:"status,omitempty"`
+	// Provider is the cloud provider the finding belongs to ("aws", "gcp", "azure").
+	// It is omitted for AWS findings so existing reports stay unchanged.
+	Provider string `json:"provider,omitempty"`
 }
 
 // Severities in display order.
@@ -97,6 +100,24 @@ var rules = []Rule{
 		Description:    "A role has the AWS managed AdministratorAccess policy or an attached policy statement allowing all actions on all resources.",
 		Recommendation: "Remove AdministratorAccess or the full-admin statement and replace it with the minimal actions and resource ARNs required. Split administrative workflows into a separate, tightly trusted role.",
 		Tags:           []string{"iam", "admin", "least-privilege"},
+	},
+	{
+		ID: "TG-011", Title: "GCP Workload Identity provider allows broad or unconstrained GitHub subjects", Severity: "high",
+		Description:    "A google_iam_workload_identity_pool_provider configured for GitHub Actions OIDC has no attribute_condition, a wildcard/broad condition, or an attribute_mapping that does not map assertion.sub, so GitHub subjects outside the intended repository/ref/environment can obtain federated tokens.",
+		Recommendation: "Set attribute_condition to a CEL expression that pins assertion.sub to exact repo:ORG/REPO:ref:refs/heads/<branch> or repo:ORG/REPO:environment:<name> values (for example assertion.sub == \"repo:ORG/REPO:ref:refs/heads/main\"), keep assertion.repository pinned, and map google.subject to assertion.sub.",
+		Tags:           []string{"oidc", "gcp", "workload-identity-federation", "github-actions", "wildcard"},
+	},
+	{
+		ID: "TG-012", Title: "Azure federated identity credential trusts a broad or mismatched GitHub subject", Severity: "high",
+		Description:    "An azurerm_federated_identity_credential configured for GitHub Actions has a wildcard or environment-agnostic subject, the wrong issuer or audience, or a subject that matches pull_request events, letting unintended workflows or forks obtain Azure tokens.",
+		Recommendation: "Use issuer https://token.actions.githubusercontent.com, audience api://AzureADTokenExchange, and an exact subject such as repo:ORG/REPO:ref:refs/heads/main or repo:ORG/REPO:environment:prod. Never use wildcard subjects or repo:ORG/REPO:pull_request for privileged identities.",
+		Tags:           []string{"oidc", "azure", "federated-identity", "github-actions", "wildcard"},
+	},
+	{
+		ID: "TG-013", Title: "Federated cloud identity is reachable from a pull_request workflow", Severity: "high",
+		Description:    "A workflow triggered by pull_request or pull_request_target with id-token: write performs a GCP or Azure OIDC login and can obtain a subject that a GCP provider condition/binding or Azure federated credential trusts. pull_request_target is reported as critical because fork-originated PRs run with base-repository context.",
+		Recommendation: "Do not combine pull_request/pull_request_target with GCP or Azure OIDC login. Remove pull_request subjects from GCP attribute_condition/bindings and Azure federated credentials, and restrict deployments to protected branches, tags or environments.",
+		Tags:           []string{"oidc", "github-actions", "pull-request", "fork", "gcp", "azure"},
 	},
 }
 

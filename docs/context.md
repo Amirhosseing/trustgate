@@ -4,7 +4,9 @@ TrustGate's scan pipeline is offline: `scan`, `explain`, `graph`, `fix` and `doc
 
 - **Branches** — which branches actually exist, for `TG-009` stale-branch trust.
 - **Environment protection** — whether a GitHub environment has protection rules or a deployment branch policy, for `TG-008`.
-- **Role accounts** — optional AWS account IDs for roles whose account cannot be inferred from an OIDC provider ARN or a workflow ARN, for `TG-007` cross-account trust and `TG-006` chain ARNs.
+- **Role accounts** — optional AWS account IDs for roles whose account cannot be inferred from an OIDC provider ARN, a workflow ARN, or an `--aws-import` snapshot ARN, for `TG-007` cross-account trust and `TG-006` chain ARNs.
+
+Context is independent of the other optional inputs: `--baseline` (previous report), `--profile` (policy profile), `--changed-only` (git diff filter) and `--aws-import` (read-only AWS IAM snapshot). They can be combined; `scan` itself still never touches the network.
 
 You can provide these facts with a context JSON file.
 

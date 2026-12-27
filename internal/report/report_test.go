@@ -157,8 +157,8 @@ func TestJSONMarkdownSARIFMermaid(t *testing.T) {
 	if sarif.Version != "2.1.0" || len(sarif.Runs) != 1 {
 		t.Fatalf("SARIF header = %+v", sarif)
 	}
-	if len(sarif.Runs[0].Tool.Driver.Rules) != 10 {
-		t.Errorf("SARIF rules = %d", len(sarif.Runs[0].Tool.Driver.Rules))
+	if len(sarif.Runs[0].Tool.Driver.Rules) != len(checks.Rules()) {
+		t.Errorf("SARIF rules = %d, want %d", len(sarif.Runs[0].Tool.Driver.Rules), len(checks.Rules()))
 	}
 	if len(sarif.Runs[0].Results) != 3 {
 		t.Fatalf("SARIF results = %d", len(sarif.Runs[0].Results))

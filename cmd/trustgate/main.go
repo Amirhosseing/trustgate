@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Amirhosseing/trustgate/internal/awsimport"
 	"github.com/Amirhosseing/trustgate/internal/baseline"
 	"github.com/Amirhosseing/trustgate/internal/checks"
 	"github.com/Amirhosseing/trustgate/internal/fix"
@@ -33,8 +34,12 @@ Usage:
   trustgate graph [flags] [path]       Print the workflow -> subject -> role reachability graph
   trustgate fix [flags] [path]         Generate least-privilege trust-policy diffs and permissions guidance
   trustgate context --repo OWNER/REPO  Read branches + environment protection from GitHub API into context.json
-  trustgate checks [--json]            List TG-001 .. TG-010
-  trustgate doctor                     Offline self-test (all 10 checks, synthetic fixtures, no network)
+  trustgate collect aws [flags]        Read-only AWS IAM inventory (SigV4 List/Get) into a trustgate.aws-import/v1 JSON file
+  trustgate drift --baseline FILE (--import FILE | --live)
+                                       Compare an AWS snapshot with a baseline scan report (added/removed/changed)
+  trustgate checks [--json] [--profile NAME]
+                                       List TG-001 .. TG-013 (optionally with profile severities)
+  trustgate doctor                     Offline self-test (all 13 checks, synthetic fixtures, no network)
   trustgate version [--json]           Print version
   trustgate help                       Show this help
 
@@ -45,10 +50,15 @@ Scan flags:
   --output FILE            Write report to FILE instead of stdout
   --fail-on LEVEL          critical | high (default) | medium | low | none
   --baseline FILE          Previous trustgate JSON report; existing findings are marked and do not fail
+  --profile NAME           Built-in policy profile: permissive | balanced | strict (default: none)
+  --changed-only           Keep only findings whose workflow or IaC file changed (requires a git repo)
+  --since REF              Git base ref for --changed-only (default: working tree vs HEAD)
+  --aws-import FILE        Add roles from a trustgate.aws-import/v1 snapshot as an extra IAM source
   --now RFC3339            Fixed report timestamp (deterministic output/tests)
 
 Exit codes: 0 success/below threshold, 1 error, 2 findings at or above --fail-on.
-No cloud credentials are required and scanning never uses the network.
+scan/explain/graph/fix/doctor are offline and need no credentials. Only 'context' (GitHub GET) and
+'collect aws' / 'drift --live' (read-only AWS IAM List/Get with environment credentials) use the network.
 `
 
 var httpClient = http.Client{Timeout: 15 * time.Second}
@@ -82,6 +92,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdFix(rest, stdout, stderr)
 	case "context":
 		return cmdContext(rest, stdout, stderr)
+	case "collect":
+		return cmdCollect(rest, stdout, stderr)
+	case "drift":
+		return cmdDrift(rest, stdout, stderr)
 	case "doctor":
 		return cmdDoctor(rest, stdout, stderr)
 	default:
@@ -144,22 +158,31 @@ func addCommonFlags(fs *flag.FlagSet, c *commonFlags) {
 	fs.StringVar(&c.now, "now", "", "fixed RFC3339 timestamp")
 }
 
-func (c *commonFlags) runScan(root string) (scan.Result, error) {
-	opts := scan.Options{Root: root, Repo: c.repo, Version: version.Version}
+// applyContext fills context and timestamp fields on scan options from the
+// common flags.
+func (c *commonFlags) applyContext(opts *scan.Options) error {
 	if c.context != "" {
 		ctx, err := scancontext.Load(c.context)
 		if err != nil {
-			return scan.Result{}, fmt.Errorf("load context: %w", err)
+			return fmt.Errorf("load context: %w", err)
 		}
 		opts.Context = ctx
 	}
 	if c.now != "" {
 		t, err := time.Parse(time.RFC3339, c.now)
 		if err != nil {
-			return scan.Result{}, fmt.Errorf("invalid --now %q (want RFC3339): %w", c.now, err)
+			return fmt.Errorf("invalid --now %q (want RFC3339): %w", c.now, err)
 		}
 		opts.Now = t
 		opts.GeneratedAt = t.UTC().Format(time.RFC3339)
+	}
+	return nil
+}
+
+func (c *commonFlags) runScan(root string) (scan.Result, error) {
+	opts := scan.Options{Root: root, Repo: c.repo, Version: version.Version}
+	if err := c.applyContext(&opts); err != nil {
+		return scan.Result{}, err
 	}
 	return scan.Run(opts)
 }
@@ -198,14 +221,40 @@ func cmdVersion(args []string, stdout, stderr io.Writer) int {
 func cmdChecks(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("checks")
 	asJSON := fs.Bool("json", false, "JSON output")
+	profileName := fs.String("profile", "", "show rule severities as remapped by a policy profile")
 	if help, err := parseOrReport(fs, args, stderr); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	} else if help {
-		fmt.Fprintln(stdout, "Usage: trustgate checks [--json]")
+		fmt.Fprintln(stdout, "Usage: trustgate checks [--json] [--profile permissive|balanced|strict]")
 		return 0
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "error: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 1
+	}
+	profile, err := checks.ProfileByName(*profileName)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
 	rules := checks.Rules()
+	drop := map[string]bool{}
+	for _, id := range profile.Drop {
+		drop[id] = true
+	}
+	if profile.Name != "" {
+		// Apply the profile's remapping to the static rule severities and mark
+		// dropped rules so the listing matches what a scan would report.
+		for i := range rules {
+			if sev, ok := profile.Remap[rules[i].ID]; ok && sev != "" {
+				rules[i].Severity = sev
+			}
+			if drop[rules[i].ID] {
+				rules[i].Severity = "dropped"
+			}
+		}
+	}
 	if *asJSON {
 		b, _ := json.MarshalIndent(rules, "", "  ")
 		fmt.Fprintln(stdout, string(b))
@@ -228,6 +277,11 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	output := fs.String("output", "", "output file (default stdout)")
 	failOn := fs.String("fail-on", "high", "critical|high|medium|low|none")
 	baselinePath := fs.String("baseline", "", "previous trustgate JSON report; existing findings do not fail the scan")
+	profileName := fs.String("profile", "", "policy profile: permissive|balanced|strict")
+	changedOnly := fs.Bool("changed-only", false, "only report findings in files changed in git (requires a git repository)")
+	since := fs.String("since", "", "git base ref for --changed-only")
+	awsImportPath := fs.String("aws-import", "", "AWS import snapshot (trustgate.aws-import/v1) to add as an IAM role source")
+	embedModel := fs.Bool("embed-model", false, "embed the normalized model in the JSON report (used by drift)")
 	if help, err := parseOrReport(fs, args, stderr); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -240,6 +294,20 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	if _, err := checks.ProfileByName(*profileName); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if *since != "" && !*changedOnly {
+		fmt.Fprintln(stderr, "error: --since requires --changed-only")
+		return 1
+	}
+	if *since != "" {
+		if err := scan.ValidateSince(*since); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+	}
 	root := "."
 	if fs.NArg() > 0 {
 		root = fs.Arg(0)
@@ -248,7 +316,23 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: unexpected arguments: %s\n", strings.Join(fs.Args()[1:], " "))
 		return 1
 	}
-	res, err := common.runScan(root)
+	opts := scan.Options{
+		Root: root, Repo: common.repo, Version: version.Version,
+		Profile: *profileName, ChangedOnly: *changedOnly, Since: *since, EmbedModel: *embedModel,
+	}
+	if err := common.applyContext(&opts); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if *awsImportPath != "" {
+		imp, err := awsimport.Load(*awsImportPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: load --aws-import: %v\n", err)
+			return 1
+		}
+		opts.AWSImport = imp
+	}
+	res, err := scan.Run(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1

@@ -2,7 +2,7 @@
 """Generate CycloneDX 1.5 JSON SBOMs for release archives (stdlib only).
 
 Usage:
-  python3 scripts/make-sbom.py --dist DIR --tool "TrustGate" --version "0.2.1" \
+  python3 scripts/make-sbom.py --dist DIR --tool "TrustGate" --version "0.3.0" \
       [--timestamp "2026-12-26T00:00:00Z"] [--binary trustgate]
 
 For each dist/*.tar.gz and dist/*.zip archive, every regular file member is

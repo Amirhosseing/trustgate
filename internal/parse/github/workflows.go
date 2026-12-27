@@ -120,6 +120,7 @@ func ParseFile(path string, data []byte) (model.Workflow, error) {
 		} else {
 			assumptions, warnings := detectOIDCAssumptions(job.Steps)
 			job.OIDCUsage = assumptions
+			job.CloudLogins = detectCloudLogins(job.Steps)
 			for _, w := range warnings {
 				wf.Warnings = append(wf.Warnings, fmt.Sprintf("job %s: %s", id, w))
 			}
@@ -402,6 +403,41 @@ func detectOIDCAssumptions(steps []model.Step) ([]model.OIDCAssumption, []string
 	return out, warnings
 }
 
+// detectCloudLogins finds steps that exchange a GitHub OIDC token with GCP
+// Workload Identity Federation or Azure federated credentials. Only the
+// provider kind and target hint are recorded; no network or credentials are
+// involved.
+func detectCloudLogins(steps []model.Step) []model.CloudLogin {
+	var out []model.CloudLogin
+	seen := map[string]bool{}
+	add := func(c model.CloudLogin) {
+		key := c.Provider + "|" + c.Step + "|" + c.Target
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	for i, st := range steps {
+		stepLabel := st.Name
+		if stepLabel == "" {
+			stepLabel = fmt.Sprintf("step-%d", i+1)
+		}
+		action := actionName(st.Uses)
+		switch {
+		case action == "google-github-actions/auth":
+			target := strings.TrimSpace(st.With["workload_identity_provider"])
+			if target == "" {
+				target = strings.TrimSpace(st.With["service_account"])
+			}
+			add(model.CloudLogin{Provider: "gcp", Step: stepLabel, Uses: st.Uses, Target: target})
+		case action == "azure/login":
+			add(model.CloudLogin{Provider: "azure", Step: stepLabel, Uses: st.Uses, Target: strings.TrimSpace(st.With["client-id"])})
+		}
+	}
+	return out
+}
+
 func actionName(uses string) string {
 	uses = strings.TrimSpace(uses)
 	if uses == "" {
@@ -462,6 +498,7 @@ func resolveReusableWorkflows(workflows []model.Workflow) {
 		snapshot[i].Jobs = append([]model.Job(nil), workflows[i].Jobs...)
 		for j := range snapshot[i].Jobs {
 			snapshot[i].Jobs[j].OIDCUsage = append([]model.OIDCAssumption(nil), workflows[i].Jobs[j].OIDCUsage...)
+			snapshot[i].Jobs[j].CloudLogins = append([]model.CloudLogin(nil), workflows[i].Jobs[j].CloudLogins...)
 		}
 	}
 	r := &reusableResolver{workflows: snapshot, byPath: map[string]int{}}
@@ -514,10 +551,13 @@ func resolveReusableWorkflows(workflows []model.Workflow) {
 				continue
 			}
 			stack := map[int]bool{wi: true}
-			usage, warns := r.collectCallee(targetIdx, job.OIDCWrite, job.Environment, stack, 1)
+			usage, logins, warns := r.collectCallee(targetIdx, job.OIDCWrite, job.Environment, stack, 1)
 			wf.Warnings = append(wf.Warnings, warns...)
 			for _, a := range usage {
 				job.OIDCUsage = appendUniqueAssumption(job.OIDCUsage, a)
+			}
+			for _, l := range logins {
+				job.CloudLogins = appendUniqueLogin(job.CloudLogins, l)
 			}
 		}
 	}
@@ -526,12 +566,13 @@ func resolveReusableWorkflows(workflows []model.Workflow) {
 // collectCallee walks jobs of a called workflow. incomingGrant is whether the
 // caller chain granted id-token: write; a callee can only maintain or downgrade
 // passed permissions (no explicit permissions block inherits the caller grant).
-func (r *reusableResolver) collectCallee(wfIdx int, incomingGrant bool, outerEnv string, stack map[int]bool, depth int) ([]model.OIDCAssumption, []string) {
+func (r *reusableResolver) collectCallee(wfIdx int, incomingGrant bool, outerEnv string, stack map[int]bool, depth int) ([]model.OIDCAssumption, []model.CloudLogin, []string) {
 	if depth > maxReusableWorkflowDepth {
-		return nil, []string{fmt.Sprintf("workflow %s: reusable workflow nesting exceeds %d levels; nested call skipped", r.workflows[wfIdx].Path, maxReusableWorkflowDepth)}
+		return nil, nil, []string{fmt.Sprintf("workflow %s: reusable workflow nesting exceeds %d levels; nested call skipped", r.workflows[wfIdx].Path, maxReusableWorkflowDepth)}
 	}
 	wf := r.workflows[wfIdx]
 	var usage []model.OIDCAssumption
+	var logins []model.CloudLogin
 	var warnings []string
 	for _, job := range wf.Jobs {
 		jobGrant := incomingGrant
@@ -555,6 +596,9 @@ func (r *reusableResolver) collectCallee(wfIdx int, incomingGrant bool, outerEnv
 					a.SourceJob = job.ID
 				}
 				usage = appendUniqueAssumption(usage, a)
+			}
+			for _, l := range job.CloudLogins {
+				logins = appendUniqueLogin(logins, l)
 			}
 			continue
 		}
@@ -580,13 +624,25 @@ func (r *reusableResolver) collectCallee(wfIdx int, incomingGrant bool, outerEnv
 			nextStack[k] = v
 		}
 		nextStack[targetIdx] = true
-		u, w := r.collectCallee(targetIdx, jobGrant, env, nextStack, depth+1)
+		u, l, w := r.collectCallee(targetIdx, jobGrant, env, nextStack, depth+1)
 		warnings = append(warnings, w...)
 		for _, a := range u {
 			usage = appendUniqueAssumption(usage, a)
 		}
+		for _, item := range l {
+			logins = appendUniqueLogin(logins, item)
+		}
 	}
-	return usage, warnings
+	return usage, logins, warnings
+}
+
+func appendUniqueLogin(list []model.CloudLogin, l model.CloudLogin) []model.CloudLogin {
+	for _, existing := range list {
+		if existing == l {
+			return list
+		}
+	}
+	return append(list, l)
 }
 
 // localReusablePath parses same-repository reusable workflow references.

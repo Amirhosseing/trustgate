@@ -1,0 +1,76 @@
+{
+  "schema": "trustgate.drift/v1",
+  "baseline": "examples/aws-import/baseline.json",
+  "snapshot": "import:examples/aws-import/snapshot.json",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "summary": {
+    "added": 2,
+    "removed": 2,
+    "changed": 2
+  },
+  "added": [
+    {
+      "kind": "policy",
+      "name": "AdministratorAccess",
+      "role": "arn:aws:iam::111122223333:role/deploy",
+      "policy": "AdministratorAccess",
+      "policy_kind": "managed",
+      "details": [
+        "arn: arn:aws:iam::aws:policy/AdministratorAccess",
+        "statements: 1"
+      ]
+    },
+    {
+      "kind": "role",
+      "name": "unreferenced-app",
+      "role": "arn:aws:iam::111122223333:role/unreferenced-app",
+      "details": [
+        "trust statements: 1"
+      ]
+    }
+  ],
+  "removed": [
+    {
+      "kind": "policy",
+      "name": "PowerUserAccess",
+      "role": "arn:aws:iam::111122223333:role/deploy",
+      "policy": "PowerUserAccess",
+      "policy_kind": "managed",
+      "details": [
+        "arn: arn:aws:iam::aws:policy/PowerUserAccess",
+        "document: (not available)"
+      ]
+    },
+    {
+      "kind": "role",
+      "name": "removed-role",
+      "role": "arn:aws:iam::111122223333:role/removed-role",
+      "details": [
+        "role is in the baseline report but not in the AWS snapshot"
+      ]
+    }
+  ],
+  "changed": [
+    {
+      "kind": "trust_policy",
+      "name": "deploy",
+      "role": "arn:aws:iam::111122223333:role/deploy",
+      "details": [
+        "+ trust statement: Allow Federated=arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com Action=sts:AssumeRoleWithWebIdentity Condition=StringEquals|token.actions.githubusercontent.com:aud|sts.amazonaws.com Condition=StringEquals|token.actions.githubusercontent.com:sub|repo:acme/payments:ref:refs/heads/main",
+        "- trust statement: Allow Federated=arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com Action=sts:AssumeRoleWithWebIdentity Condition=StringEquals|token.actions.githubusercontent.com:aud|sts.amazonaws.com Condition=StringLike|token.actions.githubusercontent.com:sub|repo:acme/payments:*"
+      ]
+    },
+    {
+      "kind": "policy",
+      "name": "read-one",
+      "role": "arn:aws:iam::111122223333:role/deploy",
+      "policy": "read-one",
+      "policy_kind": "inline",
+      "details": [
+        "- statement: Allow Action=s3:GetObject,s3:ListBucket Resource=arn:aws:s3:::acme-releases/index.html",
+        "+ statement: Allow Action=s3:GetObject Resource=arn:aws:s3:::acme-releases/index.html"
+      ]
+    }
+  ]
+}

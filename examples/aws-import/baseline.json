@@ -1,0 +1,295 @@
+{
+  "schema": "trustgate.report/v1",
+  "tool": {
+    "name": "trustgate",
+    "version": "0.3.0"
+  },
+  "generated_at": "2026-12-27T00:00:00Z",
+  "repository": {
+    "owner": "acme",
+    "name": "payments",
+    "default_branch": "main"
+  },
+  "summary": {
+    "workflows": 0,
+    "jobs": 0,
+    "oidc_jobs": 0,
+    "roles": 3,
+    "oidc_reachable_roles": 0,
+    "findings": 4,
+    "new_findings": 4,
+    "existing_findings": 0,
+    "critical": 0,
+    "high": 2,
+    "medium": 2,
+    "low": 0,
+    "info": 0,
+    "reachability_paths": 0,
+    "assume_role_edges": 0,
+    "unresolved_role_refs": 0
+  },
+  "findings": [
+    {
+      "id": "TG-001-44eebc15",
+      "rule_id": "TG-001",
+      "title": "Wildcard OIDC subject in role trust policy",
+      "severity": "high",
+      "key": "arn:aws:iam::111122223333:role/deploy|stmt:0",
+      "role": "deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/deploy",
+      "message": "role arn:aws:iam::111122223333:role/deploy trust trust statement #1 allows wildcard sub value(s): repo:acme/payments:*",
+      "evidence": [
+        "StringLike token.actions.githubusercontent.com:sub = repo:acme/payments:*",
+        "role source: main.tf: aws_iam_role.deploy"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/deploy",
+        "trust statement #1"
+      ],
+      "recommendation": "Constrain sub with StringEquals to exact subjects (for example repo:ORG/REPO:ref:refs/heads/main or repo:ORG/REPO:environment:prod) and keep aud constrained to sts.amazonaws.com.",
+      "tags": [
+        "oidc",
+        "iam",
+        "trust-policy",
+        "wildcard"
+      ]
+    },
+    {
+      "id": "TG-001-05c01aa9",
+      "rule_id": "TG-001",
+      "title": "Wildcard OIDC subject in role trust policy",
+      "severity": "high",
+      "key": "arn:aws:iam::111122223333:role/legacy-wildcard|stmt:0",
+      "role": "legacy-wildcard",
+      "role_arn": "arn:aws:iam::111122223333:role/legacy-wildcard",
+      "message": "role arn:aws:iam::111122223333:role/legacy-wildcard trust trust statement #1 allows wildcard sub value(s): repo:acme/payments:*",
+      "evidence": [
+        "StringLike token.actions.githubusercontent.com:sub = repo:acme/payments:*",
+        "role source: main.tf: aws_iam_role.legacy_wildcard"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/legacy-wildcard",
+        "trust statement #1"
+      ],
+      "recommendation": "Constrain sub with StringEquals to exact subjects (for example repo:ORG/REPO:ref:refs/heads/main or repo:ORG/REPO:environment:prod) and keep aud constrained to sts.amazonaws.com.",
+      "tags": [
+        "oidc",
+        "iam",
+        "trust-policy",
+        "wildcard"
+      ]
+    },
+    {
+      "id": "TG-002-729f9111",
+      "rule_id": "TG-002",
+      "title": "Missing or misconfigured OIDC audience condition",
+      "severity": "medium",
+      "key": "arn:aws:iam::111122223333:role/legacy-wildcard|stmt:0",
+      "role": "legacy-wildcard",
+      "role_arn": "arn:aws:iam::111122223333:role/legacy-wildcard",
+      "message": "role arn:aws:iam::111122223333:role/legacy-wildcard trust trust statement #1 does not constrain the aud claim",
+      "evidence": [
+        "no positive aud condition",
+        "role source: main.tf: aws_iam_role.legacy_wildcard"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/legacy-wildcard",
+        "trust statement #1"
+      ],
+      "recommendation": "Add a StringEquals condition for token.actions.githubusercontent.com:aud with value sts.amazonaws.com (or the exact custom audience used by the job).",
+      "tags": [
+        "oidc",
+        "iam",
+        "audience"
+      ]
+    },
+    {
+      "id": "TG-005-7334bd2c",
+      "rule_id": "TG-005",
+      "title": "Over-broad role policy permissions",
+      "severity": "medium",
+      "key": "arn:aws:iam::111122223333:role/deploy|policy:0|managed:PowerUserAccess",
+      "role": "deploy",
+      "role_arn": "arn:aws:iam::111122223333:role/deploy",
+      "message": "role arn:aws:iam::111122223333:role/deploy attaches broad managed policy PowerUserAccess (allows all actions except IAM and Organizations management)",
+      "evidence": [
+        "managed policy: arn:aws:iam::aws:policy/PowerUserAccess",
+        "source: main.tf: aws_iam_role.deploy"
+      ],
+      "path": [
+        "repo:acme/payments",
+        "role:arn:aws:iam::111122223333:role/deploy",
+        "policy:PowerUserAccess"
+      ],
+      "recommendation": "Replace wildcard actions/resources with the specific actions and ARNs the workload needs; scope resource wildcards to required prefixes or paths.",
+      "tags": [
+        "iam",
+        "permissions",
+        "least-privilege"
+      ]
+    }
+  ],
+  "roles": [
+    {
+      "name": "deploy",
+      "account": "111122223333",
+      "arn": "arn:aws:iam::111122223333:role/deploy",
+      "source": "main.tf: aws_iam_role.deploy",
+      "oidc_reachable": false,
+      "assumable_by_ci": false
+    },
+    {
+      "name": "legacy-wildcard",
+      "account": "111122223333",
+      "arn": "arn:aws:iam::111122223333:role/legacy-wildcard",
+      "source": "main.tf: aws_iam_role.legacy_wildcard",
+      "oidc_reachable": false,
+      "assumable_by_ci": false
+    },
+    {
+      "name": "removed-role",
+      "account": "111122223333",
+      "arn": "arn:aws:iam::111122223333:role/removed-role",
+      "source": "main.tf: aws_iam_role.removed",
+      "oidc_reachable": false,
+      "assumable_by_ci": false
+    }
+  ],
+  "reachability": [],
+  "warnings": [
+    "branch list unavailable (no --context branches and no local git refs); TG-009 stale-branch check skipped",
+    "environment protection data unavailable (run `trustgate context --repo OWNER/REPO` and pass --context); TG-008 unprotected-environment check skipped"
+  ],
+  "context_used": false,
+  "model": {
+    "repository": {
+      "owner": "acme",
+      "name": "payments",
+      "default_branch": "main"
+    },
+    "workflows": null,
+    "roles": [
+      {
+        "name": "deploy",
+        "source": "main.tf: aws_iam_role.deploy",
+        "trust": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": [
+                  "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRoleWithWebIdentity"
+              ],
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": [
+                    "sts.amazonaws.com"
+                  ]
+                },
+                "StringLike": {
+                  "token.actions.githubusercontent.com:sub": [
+                    "repo:acme/payments:*"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "policies": [
+          {
+            "kind": "managed",
+            "name": "PowerUserAccess",
+            "arn": "arn:aws:iam::aws:policy/PowerUserAccess",
+            "source": "main.tf: aws_iam_role.deploy"
+          },
+          {
+            "kind": "inline",
+            "name": "read-one",
+            "source": "main.tf: aws_iam_role_policy.deploy_read_one",
+            "document": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Principal": {},
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:ListBucket"
+                  ],
+                  "Resource": [
+                    "arn:aws:s3:::acme-releases/index.html"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "legacy-wildcard",
+        "source": "main.tf: aws_iam_role.legacy_wildcard",
+        "trust": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": [
+                  "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRoleWithWebIdentity"
+              ],
+              "Condition": {
+                "StringLike": {
+                  "token.actions.githubusercontent.com:sub": [
+                    "repo:acme/payments:*"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "removed-role",
+        "source": "main.tf: aws_iam_role.removed",
+        "trust": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": [
+                  "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRoleWithWebIdentity"
+              ],
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": [
+                    "sts.amazonaws.com"
+                  ],
+                  "token.actions.githubusercontent.com:sub": [
+                    "repo:acme/payments:ref:refs/heads/main"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

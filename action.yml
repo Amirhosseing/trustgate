@@ -34,6 +34,22 @@ inputs:
     description: 'Previous trustgate JSON report; findings already present are marked and do not fail the scan'
     required: false
     default: ''
+  profile:
+    description: 'Built-in policy profile: permissive | balanced | strict (empty = default behavior)'
+    required: false
+    default: ''
+  changed-only:
+    description: 'Only report findings whose workflow or IaC file changed (true/false; requires a git checkout)'
+    required: false
+    default: 'false'
+  since:
+    description: 'Git base ref for changed-only (default: working tree vs HEAD)'
+    required: false
+    default: ''
+  aws-import:
+    description: 'AWS IAM import snapshot (trustgate.aws-import/v1) to add as an extra role source'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -52,6 +68,10 @@ runs:
         TG_REPO: ${{ inputs.repo }}
         TG_CONTEXT: ${{ inputs.context }}
         TG_BASELINE: ${{ inputs.baseline }}
+        TG_PROFILE: ${{ inputs.profile }}
+        TG_CHANGED_ONLY: ${{ inputs.changed-only }}
+        TG_SINCE: ${{ inputs.since }}
+        TG_AWS_IMPORT: ${{ inputs.aws-import }}
       run: |
         set -euo pipefail
         ROOT="$(pwd)"
@@ -65,5 +85,9 @@ runs:
         if [ -n "$TG_REPO" ]; then args+=(--repo "$TG_REPO"); fi
         if [ -n "$TG_CONTEXT" ]; then args+=(--context "$(abs "$TG_CONTEXT")"); fi
         if [ -n "$TG_BASELINE" ]; then args+=(--baseline "$(abs "$TG_BASELINE")"); fi
+        if [ -n "$TG_PROFILE" ]; then args+=(--profile "$TG_PROFILE"); fi
+        if [ "$TG_CHANGED_ONLY" = "true" ]; then args+=(--changed-only); fi
+        if [ -n "$TG_SINCE" ]; then args+=(--since "$TG_SINCE"); fi
+        if [ -n "$TG_AWS_IMPORT" ]; then args+=(--aws-import "$(abs "$TG_AWS_IMPORT")"); fi
         cd "$GITHUB_ACTION_PATH"
         go run ./cmd/trustgate "${args[@]}"

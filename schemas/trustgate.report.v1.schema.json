@@ -73,6 +73,17 @@
     },
     "baseline": {
       "$ref": "#/$defs/baseline"
+    },
+    "profile": {
+      "description": "Built-in policy profile applied to findings. Omitted for the default scan (no --profile).",
+      "enum": ["permissive", "balanced", "strict"]
+    },
+    "changed_only": {
+      "$ref": "#/$defs/changed_only"
+    },
+    "model": {
+      "description": "Normalized model embedded only when --embed-model is passed (used by `trustgate drift --baseline`). Treated as an opaque object by report consumers.",
+      "type": "object"
     }
   },
   "$defs": {
@@ -219,6 +230,10 @@
         },
         "status": {
           "enum": ["new", "existing"]
+        },
+        "provider": {
+          "description": "Cloud provider for non-AWS findings (TG-011..TG-013). Omitted for AWS findings.",
+          "enum": ["aws", "gcp", "azure"]
         }
       }
     },
@@ -367,6 +382,25 @@
         "new": {"$ref": "#/$defs/count"},
         "existing": {"$ref": "#/$defs/count"},
         "baseline_total": {"$ref": "#/$defs/count"}
+      }
+    },
+    "changed_only": {
+      "type": "object",
+      "required": ["since", "files", "dropped_findings"],
+      "properties": {
+        "since": {
+          "description": "Git base ref passed with --since; empty string means the working tree vs HEAD.",
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dropped_findings": {
+          "$ref": "#/$defs/count"
+        }
       }
     }
   }

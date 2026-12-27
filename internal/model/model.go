@@ -65,6 +65,16 @@ type Trigger struct {
 	Types    []string `json:"types,omitempty"`
 }
 
+// CloudLogin is a detected step that exchanges a GitHub OIDC token with a
+// non-AWS cloud provider (GCP Workload Identity Federation or Azure federated
+// credentials). It is used only for cross-provider pull_request reachability.
+type CloudLogin struct {
+	Provider string `json:"provider"` // gcp | azure
+	Step     string `json:"step"`
+	Uses     string `json:"uses,omitempty"`
+	Target   string `json:"target,omitempty"`
+}
+
 // Job is a normalized workflow job.
 type Job struct {
 	ID          string           `json:"id"`
@@ -77,6 +87,7 @@ type Job struct {
 	Steps       []Step           `json:"steps,omitempty"`
 	OIDCWrite   bool             `json:"oidc_write"`
 	OIDCUsage   []OIDCAssumption `json:"oidc_usage,omitempty"`
+	CloudLogins []CloudLogin     `json:"cloud_logins,omitempty"`
 }
 
 // Workflow is a normalized GitHub Actions workflow file.
@@ -123,4 +134,13 @@ type Model struct {
 	Workflows  []Workflow `json:"workflows"`
 	Roles      []Role     `json:"roles"`
 	Warnings   []string   `json:"warnings,omitempty"`
+
+	// Non-AWS OIDC trust facts (GCP Workload Identity Federation and Azure
+	// federated identity credentials). They are optional and additive.
+	GCPProviders              []GCPWorkloadProvider      `json:"gcp_providers,omitempty"`
+	GCPServiceAccounts        []GCPServiceAccount        `json:"gcp_service_accounts,omitempty"`
+	GCPBindings               []GCPBinding               `json:"gcp_bindings,omitempty"`
+	AzureIdentities           []AzureIdentity            `json:"azure_identities,omitempty"`
+	AzureFederatedCredentials []AzureFederatedCredential `json:"azure_federated_credentials,omitempty"`
+	AzureRoleAssignments      []AzureRoleAssignment      `json:"azure_role_assignments,omitempty"`
 }

@@ -1,6 +1,6 @@
 # Checks reference
 
-TrustGate evaluates ten rules (`TG-001` … `TG-010`) over the normalized model and reachability graph. Findings are sorted by severity (critical → high → medium → low), rule ID, then role/workflow/job; IDs are `TG-00N-<8 hex>` derived from the rule ID and finding key.
+TrustGate evaluates thirteen rules (`TG-001` … `TG-013`) over the normalized model and reachability graph. `TG-001` … `TG-010` cover AWS IAM roles trusted by GitHub Actions OIDC; `TG-011` and `TG-012` cover GCP Workload Identity Federation providers and Azure federated identity credentials; `TG-013` covers pull-request reachability into GCP/Azure federated identities. Findings are sorted by severity (critical → high → medium → low → info), rule ID, then role/workflow/job; IDs are `TG-00N-<8 hex>` derived from the rule ID and finding key.
 
 Each finding carries:
 
@@ -9,6 +9,7 @@ Each finding carries:
 - `evidence` — matched conditions, trigger, audience, policy actions/resources or trust statement.
 - `recommendation` — remediation guidance.
 - `role`, `role_arn`, `workflow`, `job` — structured context for SARIF and automation.
+- `provider` — `gcp` or `azure` on `TG-011` … `TG-013` findings (omitted on AWS findings).
 
 `trustgate checks --json` exposes rule metadata (title, default severity, description, recommendation, tags).
 
@@ -63,10 +64,10 @@ Each finding carries:
 ## TG-004 — id-token: write granted without OIDC role assumption
 
 - **Default severity:** low.
-- **Triggers:** a job whose effective permissions include `id-token: write` (job-level block overriding workflow-level, or inherited workflow-level) and which has no recognized OIDC usage step. Jobs that call a reusable workflow (`uses:`) are skipped by this rule because the callee may consume the token; same-repository callee OIDC assumptions are resolved into the calling job for reachability and `TG-003`, while cross-repository/unknown callees emit warnings.
+- **Triggers:** a job whose effective permissions include `id-token: write` (job-level block overriding workflow-level, or inherited workflow-level) and which has no recognized OIDC usage step (AWS role assumption, or a GCP `google-github-actions/auth` / Azure `azure/login` login step, including ones resolved from a same-repository reusable workflow). Jobs that call a reusable workflow (`uses:`) are skipped by this rule because the callee may consume the token; same-repository callee OIDC assumptions are resolved into the calling job for reachability and `TG-003`/`TG-013`, while cross-repository/unknown callees emit warnings.
 - **Meaning:** unnecessary token-minting permission violates least privilege and widens the impact of a compromised job.
 - **Evidence:** `permissions.id-token: write`, step count; path shows workflow → job → permissions.
-- **False positives / limits:** steps that assume roles through unrecognized custom actions or expressions may be missed; parser warnings note unresolved `role-to-assume` values. `permissions: write-all` also counts as granting `id-token: write`.
+- **False positives / limits:** steps that assume roles or log in to clouds through unrecognized custom actions or expressions may be missed; parser warnings note unresolved `role-to-assume` values. `permissions: write-all` also counts as granting `id-token: write`. Jobs that request `id-token: write` only for other non-AWS OIDC consumers (for example keyless signing or build attestations) are reported even though the grant is intentional; this is a known false-positive class for non-AWS OIDC use.
 - **Recommendation:** remove `id-token: write` from the job/workflow or move it to the job that assumes the role.
 
 ---
@@ -130,6 +131,7 @@ Each finding carries:
 - **Evidence:** `sub` value and known branch list (first 12 branches and a remaining count).
 - **False positives / limits:** only the scanned repository's `refs/heads/` subjects are checked; tags, environments, other repositories and `pull_request` are ignored. Branch data from `trustgate context` is a snapshot; local git refs are used only when the scan root is the git top level and no context branches are supplied. Without branch data the check is skipped with a warning.
 - **Recommendation:** remove or update the stale branch subject.
+- **Profile:** dropped by `permissive`; `low` → `medium` in `strict`.
 
 ---
 
@@ -144,6 +146,83 @@ Each finding carries:
 - **Recommendation:** remove `AdministratorAccess` or the full-admin statement and replace it with minimal actions and resource ARNs. Split administrative operations into a separate, tightly trusted role.
 
 ---
+
+<a id="tg-011"></a>
+## TG-011 — GCP Workload Identity provider allows broad or unconstrained GitHub subjects
+
+- **Default severity:** high (medium when `attribute_condition` cannot be evaluated offline).
+- **Provider:** `gcp`.
+- **Triggers:** a `google_iam_workload_identity_pool_provider` whose OIDC issuer is GitHub (`https://token.actions.githubusercontent.com`) or whose condition/mapping references GitHub `assertion.*` claims, where:
+  - `attribute_condition` is absent, or
+  - the condition contains no `assertion.sub` comparison, or
+  - the condition compares `assertion.sub` only with negated operators (`!=`), or
+  - an `assertion.sub` comparison uses a wildcard literal (`*`/`?`), a prefix/suffix/substring method (`startsWith`, `contains`, `endsWith`) or a regex (`matches`), or
+  - the condition expression could not be evaluated offline (medium; the effective restriction is unknown).
+- **Meaning:** GitHub subjects outside the intended repository/branch/environment can obtain GCP federated tokens for the workload identity pool; `roles/iam.workloadIdentityUser` bindings on the pool then let them impersonate service accounts.
+- **Evidence:** `attribute_condition` (or `(absent)`), the broad/wildcard match, provider id, pool id, issuer URI, allowed audiences and `attribute_mapping` entries; the path includes the Terraform source.
+- **False positives / limits:** exact `StringEquals`-style CEL comparisons (`assertion.sub == "repo:ORG/REPO:ref:refs/heads/main"` and `||` alternatives) are accepted. `assertion.repository` is not required to be pinned (the sub check is authoritative). Conditions using CEL functions other than `==`, `!=`, `startsWith`, `contains`, `endsWith` and `matches` on `assertion.sub` (for example `in` lists or `exists`) are not understood and yield no `sub` literal, which is reported as "does not constrain assertion.sub" (conservative false positive). Non-GitHub issuers are skipped. `attribute_condition` built from variables without defaults, resources or unsupported functions is reported as unresolved (medium) with a parser warning.
+- **Recommendation:** set `attribute_condition` to exact CEL comparisons on `assertion.sub` (for example `assertion.sub == "repo:ORG/REPO:ref:refs/heads/main"`), map `google.subject` to `assertion.sub`, and avoid wildcard, prefix or regex matches.
+
+---
+
+<a id="tg-012"></a>
+## TG-012 — Azure federated identity credential trusts a broad or mismatched GitHub subject
+
+- **Default severity:** high.
+- **Provider:** `azure`.
+- **Triggers:** an `azurerm_federated_identity_credential` where:
+  - `issuer` is empty or is not `https://token.actions.githubusercontent.com`, or
+  - no `audience`/`audiences` entry equals `api://AzureADTokenExchange`, or
+  - `subject` is empty, contains wildcards (`*`/`?`), is `repo:ORG/REPO` without a ref/environment, is `repo:ORG/REPO:pull_request`, or uses an unknown claim instead of `ref:refs/heads/<branch>`, `ref:refs/tags/<tag>` or `environment:<name>`, or has an empty branch name, or
+  - `subject` is not a `repo:` subject at all.
+- **Meaning:** a broad, wildcard or pull_request subject lets unintended workflows (including fork-originated pull requests) exchange GitHub OIDC tokens for Azure tokens on the user-assigned identity. Role assignments on the same identity are listed as evidence so the blast radius is visible.
+- **Evidence:** issuer, subject, audience(s), credential name, user-assigned identity and any `azurerm_role_assignment` on that identity; the path includes the Terraform source.
+- **False positives / limits:** exact `repo:ORG/REPO:ref:refs/heads/<branch>`, `ref:refs/tags/<tag>` or `environment:<name>` subjects are accepted for any repository (the scanned repository is not required to match). Issuer comparison is case-insensitive and ignores a trailing slash. Role assignment scope/role are shown as evidence but not evaluated as permissions.
+- **Recommendation:** use issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange` and an exact subject; never use wildcards or `pull_request` subjects for privileged identities.
+
+---
+
+<a id="tg-013"></a>
+## TG-013 — Federated cloud identity is reachable from a pull_request workflow
+
+- **Default severity:** critical when the workflow is triggered by `pull_request_target`; **high** for `pull_request`.
+- **Provider:** `gcp` or `azure`, matching the federated identity reached.
+- **Triggers:** a workflow triggered by `pull_request` or `pull_request_target` with a job that:
+  - has effective `id-token: write`, and
+  - contains a recognized GCP login step (`google-github-actions/auth`) or Azure login step (`azure/login`), including logins resolved from a same-repository reusable workflow called by the job when permissions allow, and
+  - can obtain a `pull_request` subject that a configured GCP provider's `attribute_condition` accepts (or a provider with no/unknown condition) or an Azure federated credential accepts (correct issuer/audience and a subject matching the pull_request subject).
+- **Meaning:** a fork-originated pull request (or any PR for `pull_request_target`) can log in to GCP or Azure with the repository's OIDC token and reach the federated workload identity.
+- **Evidence:** trigger event, matched subject, provider/credential source and condition/subject/audience, pool bindings for GCP, role assignments for Azure.
+- **False positives / limits:** only workflows with a recognized login action and OIDC role assumption are reported; arbitrary shell scripts that exchange tokens manually are not detected. Job `if:` conditions, branch filters and GitHub approval settings are not modeled (the subject derivation is the same over-approximation used by `TG-003`). GCP providers for non-GitHub issuers and Azure credentials with a wrong issuer or audience are excluded (they cannot accept GitHub tokens; they are reported by `TG-011`/`TG-012` instead).
+- **Recommendation:** do not combine `pull_request`/`pull_request_target` with GCP or Azure OIDC login; remove `pull_request` subjects from provider conditions, bindings and federated credentials, and use protected branches, tags or environments.
+
+---
+
+## Built-in policy profiles
+
+`trustgate scan --profile permissive|balanced|strict` post-processes findings. Profiles never change which checks run or the deterministic finding IDs (so `--baseline` keeps matching); they only remap severities and, for `permissive`, omit two low-signal hygiene rules. The report records `"profile": "<name>"` (omitted when no profile is passed). `balanced` is identical to the default.
+
+| Rule | Default | `permissive` | `strict` |
+|---|---|---|---|
+| `TG-001` wildcard OIDC subject | high | medium | critical |
+| `TG-002` audience condition | medium | low | high |
+| `TG-003` fork PR assumes role | critical / high | high | critical |
+| `TG-004` unused `id-token: write` | low | *dropped* | medium |
+| `TG-005` over-broad policy | medium / high | low | high |
+| `TG-006` role chaining | high / critical | medium | critical |
+| `TG-007` cross-account trust | medium | low | high |
+| `TG-008` unprotected environment | high | medium | critical |
+| `TG-009` stale branch trust | low | *dropped* | medium |
+| `TG-010` administrator policy | high / critical | high | critical |
+| `TG-011` GCP WIF provider condition | high | medium | critical |
+| `TG-012` Azure federated credential | high | low | high |
+| `TG-013` PR → federated cloud identity | critical / high | high | critical |
+
+`permissive` keeps only `TG-010` at high as its top AWS finding and is meant for first-pass inventories; `strict` is meant for release gates (note that with the default `--fail-on high`, `strict` makes medium findings fail the scan). `--fail-on` is applied after the profile.
+
+## Changed-only mode
+
+`trustgate scan --changed-only [--since REF]` keeps only findings whose workflow file or IaC source file changed, using local git only (`git diff --name-only --relative`, staged changes and untracked files via `git ls-files --others --exclude-standard`). Findings without a workflow or IaC source file are always kept. The scan root must be inside a git work tree (nested directories are allowed; paths are relative to the scan root); bare repositories, filesystem roots, refs starting with `-` and refs containing control characters or whitespace are rejected. The report adds `changed_only: {since, files, dropped_findings}`. This is a diff filter, not a policy change: `--baseline` remains the way to track pre-existing findings.
 
 ## Checks that need context
 
@@ -164,9 +243,12 @@ Warnings are included in text/Markdown reports and in the JSON `warnings` array.
 
 `--baseline FILE` accepts a previous `trustgate.report/v1` JSON report. Findings whose deterministic ID is present in the baseline are marked `baseline: true` / `status: "existing"`, are listed in reports with a `[BASELINE]` text marker, and are excluded from the `--fail-on` threshold. Findings not in the baseline get `status: "new"` and a `[NEW]` text marker and determine the exit code. Summary counts include `new_findings` and `existing_findings`; if a finding's key changes (for example a trust statement is reordered) its ID changes and it counts as new.
 
+`--profile permissive|balanced|strict` remaps severities (and drops `TG-004`/`TG-009` for `permissive`) before `--fail-on` is evaluated; the report records `profile`. Finding IDs are unchanged.
+
 ## What these rules do not claim
 
 - They do not prove a workflow can complete role assumption in practice (job `if:` conditions, environment approvals, OIDC provider configuration, AWS SCPs and permission boundaries are not simulated). Cross-repository reusable workflows and workflow inputs/expressions are not resolved; same-repository callees are modeled with caller-granted permissions and callee downgrades only.
 - They do not prove privilege escalation beyond the modeled trust + identity `sts:AssumeRole` chain.
+- They do not evaluate GCP IAM beyond `attribute_condition`/`attribute_mapping` and `roles/iam.workloadIdentityUser` bindings, nor Azure RBAC beyond listing role assignments as evidence.
 - They do not replace zizmor, actionlint, Scorecard, IAM Access Analyzer or a cloud CSPM.
-- They do not inspect live cloud state or drift.
+- `scan` itself never inspects live cloud state. Live AWS data enters only through an explicit `trustgate collect aws` snapshot (`--aws-import`) or `trustgate drift --live`, both read-only; `drift` compares role/trust/policy documents and does not evaluate permissions or simulate AWS IAM policy semantics.

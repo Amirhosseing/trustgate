@@ -1,0 +1,111 @@
+{
+  "schema": "trustgate.aws-import/v1",
+  "provider": "aws",
+  "account": "111122223333",
+  "region": "us-east-1",
+  "collected_at": "2026-12-27T00:00:00Z",
+  "source": "fixture",
+  "roles": [
+    {
+      "name": "deploy",
+      "arn": "arn:aws:iam::111122223333:role/deploy",
+      "path": "/",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringEquals": {
+                "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                "token.actions.githubusercontent.com:sub": "repo:acme/payments:ref:refs/heads/main"
+              }
+            }
+          }
+        ]
+      },
+      "inline_policies": [
+        {
+          "name": "read-one",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject"],
+                "Resource": "arn:aws:s3:::acme-releases/index.html"
+              }
+            ]
+          }
+        }
+      ],
+      "attached_policies": [
+        {
+          "name": "AdministratorAccess",
+          "arn": "arn:aws:iam::aws:policy/AdministratorAccess",
+          "document": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": "*",
+                "Resource": "*"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "legacy-wildcard",
+      "arn": "arn:aws:iam::111122223333:role/legacy-wildcard",
+      "path": "/",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Federated": "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+              "StringLike": {
+                "token.actions.githubusercontent.com:sub": "repo:acme/payments:*"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unreferenced-app",
+      "arn": "arn:aws:iam::111122223333:role/unreferenced-app",
+      "path": "/",
+      "trust_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Principal": {
+              "Service": "ec2.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+          }
+        ]
+      }
+    }
+  ],
+  "oidc_providers": [
+    {
+      "arn": "arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com",
+      "url": "token.actions.githubusercontent.com",
+      "client_id_list": ["sts.amazonaws.com"],
+      "thumbprint_list": ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+    }
+  ]
+}

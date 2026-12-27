@@ -21,7 +21,7 @@ type analyzer struct {
 	findings []Finding
 }
 
-// Analyze runs TG-001 through TG-010 and returns deterministically sorted findings.
+// Analyze runs TG-001 through TG-013 and returns deterministically sorted findings.
 func Analyze(m model.Model, res graph.Result, ctx *scancontext.Context) []Finding {
 	a := &analyzer{m: m, ctx: ctx, res: res, reachIdx: map[int]bool{}}
 	for _, r := range res.Reach {
@@ -37,6 +37,9 @@ func Analyze(m model.Model, res graph.Result, ctx *scancontext.Context) []Findin
 	a.checkUnprotectedEnvironment()
 	a.checkStaleBranch()
 	a.checkAdminPolicy()
+	a.checkGCPWorkloadIdentity()
+	a.checkAzureFederatedCredentials()
+	a.checkFederatedPRReachability()
 	sortFindings(a.findings)
 	return a.findings
 }
@@ -262,7 +265,7 @@ func (a *analyzer) checkForkPR() {
 func (a *analyzer) checkUnusedIDToken() {
 	for _, wf := range a.m.Workflows {
 		for _, job := range wf.Jobs {
-			if !job.OIDCWrite || len(job.OIDCUsage) > 0 || job.Uses != "" {
+			if !job.OIDCWrite || len(job.OIDCUsage) > 0 || len(job.CloudLogins) > 0 || job.Uses != "" {
 				continue
 			}
 			key := wf.Path + "|" + job.ID

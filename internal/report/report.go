@@ -48,6 +48,15 @@ type BaselineInfo struct {
 	BaselineTotal int `json:"baseline_total"`
 }
 
+// ChangedOnlyInfo describes a --changed-only scan: the git ref used, the
+// changed/untracked files considered, and how many findings were dropped
+// because their file was not in the changed set.
+type ChangedOnlyInfo struct {
+	Since           string   `json:"since"`
+	Files           []string `json:"files"`
+	DroppedFindings int      `json:"dropped_findings"`
+}
+
 // ScanReport is the stable JSON schema for a scan.
 type ScanReport struct {
 	Schema          string                 `json:"schema"`
@@ -63,6 +72,15 @@ type ScanReport struct {
 	Warnings        []string               `json:"warnings,omitempty"`
 	ContextUsed     bool                   `json:"context_used"`
 	Baseline        *BaselineInfo          `json:"baseline,omitempty"`
+	// Profile is the built-in policy profile applied to findings (permissive,
+	// balanced, strict). Omitted for the default scan (no --profile).
+	Profile string `json:"profile,omitempty"`
+	// ChangedOnly is present when --changed-only filtered findings.
+	ChangedOnly *ChangedOnlyInfo `json:"changed_only,omitempty"`
+	// Model is the normalized model (workflows, roles, trust/policy documents,
+	// provider facts). It is only embedded when explicitly requested (used by
+	// `trustgate drift --baseline` for trust/policy comparison).
+	Model *model.Model `json:"model,omitempty"`
 }
 
 // BuildOptions configures report construction.
@@ -74,6 +92,9 @@ type BuildOptions struct {
 	Findings    []checks.Finding
 	ContextUsed bool
 	Warnings    []string
+	Profile     string
+	ChangedOnly *ChangedOnlyInfo
+	EmbedModel  bool
 }
 
 // Build assembles a deterministic report from scan outputs.
@@ -89,6 +110,12 @@ func Build(opts BuildOptions) ScanReport {
 		AssumeEdges:     opts.Graph.Assume,
 		UnresolvedRoles: opts.Graph.Unresolved,
 		ContextUsed:     opts.ContextUsed,
+		Profile:         opts.Profile,
+		ChangedOnly:     opts.ChangedOnly,
+	}
+	if opts.EmbedModel {
+		m := opts.Model
+		r.Model = &m
 	}
 	if r.Findings == nil {
 		r.Findings = []checks.Finding{}
@@ -172,6 +199,12 @@ func RenderText(r ScanReport) string {
 		ctx = "provided"
 	}
 	fmt.Fprintf(&b, "Context: %s\n", ctx)
+	if r.Profile != "" {
+		fmt.Fprintf(&b, "Profile: %s\n", r.Profile)
+	}
+	if r.ChangedOnly != nil {
+		fmt.Fprintf(&b, "Changed-only: since=%s files=%d dropped_findings=%d\n", nonEmpty(r.ChangedOnly.Since, "(working tree)"), len(r.ChangedOnly.Files), r.ChangedOnly.DroppedFindings)
+	}
 	fmt.Fprintf(&b, "Summary: workflows=%d jobs=%d oidc_jobs=%d roles=%d oidc_reachable_roles=%d reachability_paths=%d findings=%d new=%d existing=%d (critical=%d high=%d medium=%d low=%d)\n",
 		r.Summary.Workflows, r.Summary.Jobs, r.Summary.OIDCJobs, r.Summary.Roles, r.Summary.OIDCReachableRoles,
 		r.Summary.ReachabilityPaths, r.Summary.Findings, r.Summary.NewFindings, r.Summary.ExistingFindings,
@@ -237,6 +270,12 @@ func RenderMarkdown(r ScanReport) string {
 	fmt.Fprintf(&b, "| Default branch | `%s` |\n", nonEmpty(r.Repository.DefaultBranch, "main"))
 	fmt.Fprintf(&b, "| Generated | `%s` |\n", r.GeneratedAt)
 	fmt.Fprintf(&b, "| Tool | `trustgate %s` |\n", r.Tool.Version)
+	if r.Profile != "" {
+		fmt.Fprintf(&b, "| Policy profile | `%s` |\n", r.Profile)
+	}
+	if r.ChangedOnly != nil {
+		fmt.Fprintf(&b, "| Changed-only | since `%s`; %d changed file(s); %d finding(s) dropped |\n", nonEmpty(r.ChangedOnly.Since, "working tree"), len(r.ChangedOnly.Files), r.ChangedOnly.DroppedFindings)
+	}
 	fmt.Fprintf(&b, "| Workflows / jobs | %d / %d |\n", r.Summary.Workflows, r.Summary.Jobs)
 	fmt.Fprintf(&b, "| OIDC jobs / reachable roles | %d / %d |\n", r.Summary.OIDCJobs, r.Summary.OIDCReachableRoles)
 	fmt.Fprintf(&b, "| Roles parsed | %d |\n", r.Summary.Roles)

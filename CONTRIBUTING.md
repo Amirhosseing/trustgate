@@ -4,12 +4,12 @@ Thanks for helping make CI-to-cloud identity trust easier to audit safely.
 
 ## Safety invariants (non-negotiable)
 
-- `scan`, `explain`, `graph`, `fix` and `doctor` must stay **offline**. Only the separate `context` command may use the network, and only for read-only `GET` requests to the configured GitHub API base URL.
-- Never execute code, HCL functions beyond the pure `jsonencode` helper, shell commands, hooks or binaries from scanned repository content.
-- Never require, request or persist AWS credentials, GitHub tokens or secrets for scanning. `context` reads `GITHUB_TOKEN`/`GH_TOKEN` from the environment, sends it only to the configured API host and never writes it to output.
-- Never edit scanned repository files automatically; `fix` output is review-only text/JSON.
-- Keep size limits (workflow 1 MiB, Terraform/CloudFormation 2 MiB), YAML alias budget/depth limits, GitHub API page/body caps and bounded chain enumeration.
-- Local git metadata is used only when the scan root is the git top level; never fetch or run shell-interpolated content.
+- `scan`, `explain`, `graph`, `fix` and `doctor` must stay **offline**. Only three separate commands may use the network, all read-only: `context` (GET to the configured GitHub API base URL), `collect aws` and `drift --live` (POST form-encoded IAM `List*`/`Get*` calls to the configured IAM endpoint, signed with SigV4).
+- Never execute code, HCL functions beyond the pure `jsonencode` helper, CEL expressions, shell commands, hooks or binaries from scanned repository content.
+- Never require, request or persist AWS credentials, GitHub tokens or secrets for scanning. `context` reads `GITHUB_TOKEN`/`GH_TOKEN` from the environment; `collect aws`/`drift --live` read `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`/`AWS_REGION` from the environment only. Credentials are sent only to the configured endpoint, never written to snapshots, reports, logs or errors.
+- Never edit scanned repository files automatically; `fix` output is review-only text/JSON. `collect aws` must remain read-only (no mutating IAM actions).
+- Keep size limits (workflow 1 MiB, Terraform/CloudFormation 2 MiB), YAML alias budget/depth limits, GitHub API page/body caps, IAM pagination/body/timeout caps and bounded chain enumeration.
+- Local git metadata for branch discovery is used only when the scan root is the git top level; `--changed-only` may run in a nested directory inside a git work tree and rejects option-like `--since` refs, control characters, bare repositories and filesystem roots. Never fetch or run shell-interpolated content.
 - Tests must use temp directories, synthetic fixtures and `httptest` servers only. **No test or CI job may contact public internet targets, GitHub APIs or real cloud accounts.**
 - Never commit real context files, workflow secrets, cloud account inventories, customer names or credentials. Use documentation account IDs (`111122223333`, `222233334444`, `333344445555`) and synthetic domains/repositories.
 
@@ -30,7 +30,9 @@ go run ./cmd/trustgate doctor
 
 `go test ./...` also validates the committed example reports in `schemas/examples/` against the published JSON Schema `schemas/trustgate.report.v1.schema.json` through the stdlib-only validator in `internal/schemacheck`. If you change the JSON report format, update the schema and regenerate the examples (see [`schemas/README.md`](schemas/README.md)) in the same pull request.
 
-`doctor` runs the offline self-test: synthetic Terraform + three workflows that must trigger all 10 checks with exactly 10 findings (3 critical, 2 high, 3 medium, 2 low), plus a benign fixture that must produce zero findings.
+`doctor` runs the offline self-test: synthetic Terraform (AWS IAM + GCP WIF + Azure federated credentials) + four workflows that must trigger all 13 checks with exactly 14 findings (5 critical, 4 high, 3 medium, 2 low), plus a benign fixture that must produce zero findings.
+
+`go test ./...` also validates `examples/aws-import/snapshot.json` against `schemas/trustgate.aws-import.v1.schema.json`, the drift example against `schemas/trustgate.drift.v1.schema.json`, and the embedded-model baseline against `schemas/trustgate.report.v1.schema.json`. Git-dependent tests create temporary repositories with `git init`; live AWS tests use `httptest` servers only.
 
 ### Scripts and workflows
 
@@ -48,17 +50,19 @@ go run ./cmd/trustgate doctor
 | `internal/parse/cloudformation/` | CloudFormation JSON/YAML IAM parser |
 | `internal/oidc/` | Claims, operators, glob matching, subjects |
 | `internal/graph/` | Reachability, account resolution, role chains, serializable graph |
-| `internal/checks/` | `TG-001` … `TG-010`, findings |
+| `internal/checks/` | `TG-001` … `TG-013`, findings, policy profiles (`profile.go`), GCP/Azure federation checks (`federation.go`) |
 | `internal/fix/` | Least-privilege policy generator + unified diff |
 | `internal/report/` | Text, JSON, SARIF, Markdown, Mermaid renderers |
+| `internal/awsimport/` | `trustgate.aws-import/v1` model, SigV4 signer, read-only IAM client |
+| `internal/drift/` | Baseline report vs AWS snapshot diff (`trustgate.drift/v1`) |
 | `internal/scancontext/` | Context file + read-only GitHub context fetcher |
-| `internal/scan/` | Offline pipeline |
+| `internal/scan/` | Offline pipeline + `--changed-only` git filter |
 | `internal/selftest/` | Doctor fixtures |
-| `internal/schemacheck/` | Stdlib JSON Schema validator + report example tests |
-| `examples/` | Vulnerable demo repositories with expected findings |
-| `schemas/` | `trustgate.report/v1` JSON Schema, docs and example reports |
-| `docs/` | Checks, context, architecture, threat model |
-| `scripts/` | `build-release.sh`, `make-sbom.py` |
+| `internal/schemacheck/` | Stdlib JSON Schema validator + report/import/drift example tests |
+| `examples/` | Vulnerable demo repositories with expected findings; `aws-import/` drift fixture |
+| `schemas/` | `trustgate.report/v1`, `trustgate.aws-import/v1`, `trustgate.drift/v1` JSON Schemas, docs and example reports |
+| `docs/` | Checks, context, architecture, threat model, benchmark, comparison |
+| `scripts/` | `build-release.sh`, `make-sbom.py`, `update_packaging.py` |
 | `.github/workflows/` | CI, CodeQL, OpenSSF Scorecard, release |
 | `action.yml` | Composite GitHub Action |
 
@@ -102,8 +106,9 @@ go run ./cmd/trustgate doctor
 
 - [ ] `go test ./...` passes.
 - [ ] `go vet ./...` passes.
-- [ ] `go run ./cmd/trustgate doctor` reports 10/10 coverage, benign fixture 0 findings, `status: OK`.
-- [ ] Example assertions still pass; docs (`README`, `docs/checks.md`, `docs/context.md`, `docs/architecture.md`, `docs/threat-model.md`, `CHANGELOG`) updated.
+- [ ] `go run ./cmd/trustgate doctor` reports 13/13 coverage, benign fixture 0 findings, `status: OK`.
+- [ ] Example assertions still pass; docs (`README`, `docs/checks.md`, `docs/context.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/benchmark.md`, `CHANGELOG`) updated.
+- [ ] Schema changes are additive within `v1` and `internal/schemacheck` tests cover new fields; example reports regenerated with `--now`.
 - [ ] No real workflow data, secrets, cloud account inventories, tokens or customer names in the PR.
 - [ ] New parsing behavior has a warning or test for malformed/unsupported input.
 

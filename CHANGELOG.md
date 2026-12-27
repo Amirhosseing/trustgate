@@ -4,19 +4,49 @@ All notable changes to TrustGate are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
-### Changed
-
-- **Distribution packaging**: added a Homebrew formula (`Formula/trustgate.rb`), a Scoop bucket manifest (`bucket/trustgate.json`) and a winget singleton manifest (`packaging/winget/Amirhosseing.TrustGate.yaml`) for v0.2.1, plus `scripts/update_packaging.py` to refresh versions, URLs and SHA-256 hashes from `checksums.txt`. After publishing a release, the release workflow commits refreshed manifests back to `main`; winget catalog submission remains manual.
-
 ### Planned
 
-- Built-in policy profiles and `--changed-only` git diff scan mode.
 - Cross-repository reusable workflow resolution (ref/SHA pinned) and workflow input/expression evaluation.
-- GitLab CI and GCP Workload Identity Federation / Azure federated credentials / Vault JWT auth providers.
-- Live read-only AWS import and drift detection.
+- GitLab CI and Vault JWT auth providers; live read-only GCP/Azure inventory.
 - SCP and permission-boundary reasoning, broader privilege-escalation paths.
 - OPA/Rego policy pack, autofix pull requests with signed evidence, policy packs (SLSA, golden paths).
 - Wider Terraform/CloudFormation coverage (`.tf.json`, modules, computed attributes, more intrinsics).
+
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- **Built-in policy profiles** (`scan --profile permissive|balanced|strict`): profiles remap finding severities (and `permissive` drops low-signal `TG-004`/`TG-009`) without changing which checks run or deterministic finding IDs, so `--baseline` keeps matching. `balanced` equals the default; `strict` raises medium/low findings and escalates audience (`TG-002`), unprotected-environment (`TG-008`), GCP provider (`TG-011`) and chain/admin (`TG-006`/`TG-010`) findings to high/critical. `--fail-on` applies after the profile; the JSON report records `"profile"` (omitted by default) and text/Markdown reports show it. Unknown profile names exit 1. `doctor` is unaffected. See the profile table in the README and `docs/checks.md`.
+- **Changed-only scans** (`scan --changed-only [--since REF]`): local-git filtering that keeps only findings whose workflow or IaC source file (Terraform/CloudFormation, GCP/Azure provider files, imported AWS snapshot roles) changed, including staged and untracked files (`git diff --name-only --relative`, `git ls-files --others --exclude-standard`); findings without a file are kept. Requires the scan root inside a git work tree (nested directories allowed, paths relative to the root); rejects bare repositories, filesystem roots, refs starting with `-`, refs with control characters/whitespace and unknown refs; `--since` without `--changed-only` is an error. The report adds `changed_only: {since, files, dropped_findings}`; text/Markdown show a changed-only line/row. Tested against real temporary git repositories.
+- **GCP Workload Identity Federation provider checks**: the Terraform parser now extracts `google_iam_workload_identity_pool`, `google_iam_workload_identity_pool_provider` (`attribute_condition`, `attribute_mapping`, `oidc.allowed_audiences`, `issuer_uri`), `google_service_account` and `google_service_account_iam_member`/`_binding` (`roles/iam.workloadIdentityUser`). New `TG-011` (high; medium when the condition cannot be evaluated offline) flags providers for GitHub's issuer with a missing condition, no/negated `assertion.sub` comparison, or wildcard/prefix/`contains`/regex sub matches.
+- **Azure federated credential checks**: the Terraform parser now extracts `azurerm_user_assigned_identity`, `azurerm_federated_identity_credential` (`issuer`, `subject`, `audience`/`audiences`) and `azurerm_role_assignment`. New `TG-012` (high) flags federated credentials with a wrong/empty issuer or audience, or an empty, wildcard, repo-only, `pull_request` or unknown-claim subject; role assignments on the same identity are listed as evidence.
+- **Cross-provider pull-request reachability (`TG-013`)**: GitHub workflows using `google-github-actions/auth` or `azure/login` (including via same-repository reusable workflows) with `id-token: write` on `pull_request`/`pull_request_target` triggers are matched against GCP provider conditions and Azure federated credentials that accept the `pull_request` subject — critical for `pull_request_target`, high for `pull_request`. `TG-004` no longer flags jobs that use a recognized GCP/Azure login step. Findings for `TG-011` … `TG-013` carry an additive `provider` field (`gcp` or `azure`; omitted for AWS findings).
+- **Read-only AWS IAM import** (`trustgate collect aws --region R [--profile P] [--endpoint URL] [--output FILE]`): stdlib-only AWS SigV4 signer and IAM Query API client (no new dependencies) calling only `ListRoles`, `GetRole`, `ListRolePolicies`, `GetRolePolicy`, `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`, `ListOpenIDConnectProviders` and `GetOpenIDConnectProvider` with form-encoded POST requests, bounded pagination (20 pages per list call), 8 MiB response cap and 20-second timeouts. Credentials are read only from `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`/`AWS_REGION`; `--profile` is informational; secrets are never written to snapshots, errors or logs. Output is a `trustgate.aws-import/v1` snapshot (new schema `schemas/trustgate.aws-import.v1.schema.json`).
+- **Scan integration**: `scan --aws-import FILE` merges snapshot roles (source `aws-import: <role>`) with Terraform/CloudFormation roles, so live IAM roles and policy documents participate in every check offline.
+- **Drift detection** (`trustgate drift --baseline report.json --import snapshot.json | --live [--out text|json]`): compares a `trustgate.report/v1` baseline report with an AWS snapshot and reports added/removed/changed roles, trust policies and permission policies (`trustgate.drift/v1`, schema `schemas/trustgate.drift.v1.schema.json`; exit 2 on drift, 0 when clean, 1 on error). `scan --embed-model` embeds the normalized model in a baseline report so trust/policy documents can be compared statement by statement; without it only role existence and policy names/attachments are compared. Roles with an `<unknown-account>` placeholder in the baseline match imported roles by name. `--live` performs the same read-only collection as `collect aws`.
+- **Examples and fixtures**: `examples/gcp-azure-federation` (GCP WIF + Azure federated credential + `pull_request_target` workflow; 4 findings), `examples/aws-import` (synthetic snapshot, Terraform baseline and embedded-model baseline report for offline drift: 2 added, 2 removed, 2 changed), and schema-validated drift example `schemas/examples/aws-import/trustgate.drift.v1.json`.
+- **GitHub Action inputs**: `profile`, `changed-only`, `since` and `aws-import` forwarded to `scan`.
+- **Tests**: SigV4 unit tests (credential scope, signed headers, payload sensitivity, determinism), `httptest`-based IAM client tests (pagination, page cap, error handling, no credential leakage in snapshots or errors), offline CLI tests for `collect aws`, `scan --aws-import`, `drift --import/--live`, `--profile` and `--changed-only` (real temporary git repositories), provider check tests (positive/benign/PR reachability), Terraform federation parser tests, profile tests, schema validation for the new fields/schemas and a `--changed-only` scan test. `go test ./...` remains fully offline.
+- **Docs**: README sections for policy profiles, changed-only scans, read-only AWS import and drift, examples and limits/roadmap; `docs/checks.md` entries for `TG-011` … `TG-013`, profiles and changed-only; `docs/architecture.md`, `docs/threat-model.md`, `docs/context.md`, `docs/benchmark.md` and `docs/comparison.md`; SECURITY and CONTRIBUTING updated for the new in-scope surfaces; `schemas/README.md` covers all three schemas.
+
+### Changed
+
+- **Distribution packaging**: added a Homebrew formula (`Formula/trustgate.rb`), a Scoop bucket manifest (`bucket/trustgate.json`) and a winget singleton manifest (`packaging/winget/Amirhosseing.TrustGate.yaml`) for v0.2.1, plus `scripts/update_packaging.py` to refresh versions, URLs and SHA-256 hashes from `checksums.txt`. After publishing a release, the release workflow commits refreshed manifests back to `main`; winget catalog submission remains manual.
+- `trustgate checks`, `doctor`, SARIF rule metadata and docs now cover 13 rules (`doctor` reports `13/13` with 14 findings on its extended GCP/Azure fixture; benign fixture still 0 findings).
+- JSON report schema `trustgate.report/v1` gained additive optional fields: top-level `profile`, `changed_only` (`since`, `files`, `dropped_findings`), `model` (only with `--embed-model`) and `findings[].provider`; existing fields and defaults are unchanged.
+- CI examples demo scans the new `gcp-azure-federation` example, checks profile remapping (IDs unchanged, severities remapped, `TG-004` dropped by `permissive`) and exercises offline `drift` on the `aws-import` fixture; doctor step name and assertions updated to 13/13.
+- Version bumped to `0.3.0` (`internal/version`, `scripts/build-release.sh` fallback, README examples, Action examples, `docs/architecture.md`).
+
+### Fixed
+
+- `TG-004` no longer reports jobs that grant `id-token: write` for a recognized GCP (`google-github-actions/auth`) or Azure (`azure/login`) OIDC login step; previously such jobs would have been flagged as unused id-token grants once provider logins were tracked.
+
+### Known limitations in 0.3.0
+
+- GCP `TG-011` is a conservative lexical CEL check over `assertion.sub` comparisons; CEL functions other than `==`, `!=`, `startsWith`, `contains`, `endsWith` and `matches` (for example `in`, `exists`) are not evaluated and a condition that never mentions `assertion.sub` is reported as unconstrained. Azure `TG-012` validates issuer, audience and subject shape only (no Azure RBAC semantics). `TG-013` recognizes only `google-github-actions/auth` and `azure/login` steps; manual token-exchange scripts are not detected.
+- `collect aws`/`drift --live` cover AWS IAM only (roles, trust policies, inline/attached policy default versions, OIDC providers), use environment credentials only (no shared config/SSO/instance metadata) and never call GCP or Azure APIs. Live collection requires credentials and network access and has been exercised only against local `httptest` servers in tests.
+- `--changed-only` is a local git diff filter and does not replace `--baseline`; in a repository without commits it diffs against the empty tree.
+- Built-in profiles remap severities only; they do not add organization-specific policy.
 
 ## [0.2.1] - 2026-12-26
 

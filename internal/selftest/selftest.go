@@ -1,5 +1,5 @@
 // Package selftest implements `trustgate doctor`: an offline self-test over
-// synthetic fixtures that must trigger all ten checks and produce zero findings
+// synthetic fixtures that must trigger all thirteen checks and produce zero findings
 // on a benign fixture. It uses a temporary directory and never touches the network.
 package selftest
 
@@ -217,6 +217,80 @@ EOF
 }
 `
 
+// GCP Workload Identity provider without an attribute_condition (TG-011) and a
+// pull_request workflow that logs in to GCP (TG-013).
+const fixtureFederationTF = `resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "github-pool"
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+  }
+  oidc {
+    issuer_uri        = "https://token.actions.githubusercontent.com"
+    allowed_audiences = ["https://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/github-pool/providers/github"]
+  }
+}
+
+resource "google_service_account" "deploy" {
+  account_id   = "deploy"
+  display_name = "deploy"
+}
+
+resource "google_service_account_iam_member" "wif" {
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/github-pool/attribute.repository/acme/payments"
+}
+
+resource "azurerm_user_assigned_identity" "deploy" {
+  name                = "deploy-identity"
+  resource_group_name = "rg-payments"
+}
+
+resource "azurerm_federated_identity_credential" "wildcard" {
+  name      = "wildcard"
+  parent_id = azurerm_user_assigned_identity.deploy.id
+  issuer    = "https://token.actions.githubusercontent.com"
+  subject   = "repo:acme/payments:*"
+  audience  = ["api://AzureADTokenExchange"]
+}
+
+resource "azurerm_role_assignment" "contributor" {
+  scope                = "/subscriptions/00000000-0000-0000-0000-000000000000"
+  role_definition_name = "Contributor"
+  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
+}
+`
+
+const fixtureFederationPR = `name: federation-pr
+on:
+  pull_request_target:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  gcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/123456789/locations/global/workloadIdentityPools/github-pool/providers/github
+          service_account: deploy@demo.iam.gserviceaccount.com
+  azure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: azure/login@v2
+        with:
+          client-id: 00000000-0000-0000-0000-000000000000
+          tenant-id: 00000000-0000-0000-0000-000000000000
+          subscription-id: 00000000-0000-0000-0000-000000000000
+`
+
 const fixtureEnvDeploy = `name: env-deploy
 on:
   push:
@@ -336,10 +410,12 @@ func Run(version string) (Result, error) {
 	defer os.RemoveAll(root)
 
 	files := map[string]string{
-		"terraform/main.tf":                 fixtureTF,
-		".github/workflows/env-deploy.yml":  fixtureEnvDeploy,
-		".github/workflows/fork-pr.yml":     fixtureForkPR,
-		".github/workflows/main-deploy.yml": fixtureMainDeploy,
+		"terraform/main.tf":                   fixtureTF,
+		"terraform/federation.tf":             fixtureFederationTF,
+		".github/workflows/env-deploy.yml":    fixtureEnvDeploy,
+		".github/workflows/fork-pr.yml":       fixtureForkPR,
+		".github/workflows/main-deploy.yml":   fixtureMainDeploy,
+		".github/workflows/federation-pr.yml": fixtureFederationPR,
 	}
 	for rel, content := range files {
 		if err := writeFile(root, rel, content); err != nil {
@@ -420,12 +496,15 @@ func Run(version string) (Result, error) {
 
 	ok := covered == len(rules)
 	// Exact self-test expectations guard against accidental rule regressions.
-	if len(res.Report.Findings) != 10 {
+	// 10 AWS findings + TG-011 (high) + TG-012 (high) + 2 TG-013 (critical: one
+	// pull_request_target GCP login, one Azure login) = 14 findings.
+	if len(res.Report.Findings) != 14 {
 		ok = false
-		lines = append(lines, fmt.Sprintf("  expected 10 self-test findings, got %d", len(res.Report.Findings)))
+		lines = append(lines, fmt.Sprintf("  expected 14 self-test findings, got %d", len(res.Report.Findings)))
 	}
 	for _, want := range []struct{ RuleID, Severity string }{
 		{"TG-003", "critical"}, {"TG-006", "critical"}, {"TG-010", "critical"},
+		{"TG-011", "high"}, {"TG-012", "high"}, {"TG-013", "critical"},
 	} {
 		found := false
 		for _, f := range res.Report.Findings {

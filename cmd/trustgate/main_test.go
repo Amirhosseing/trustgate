@@ -104,12 +104,27 @@ func TestMetaCommands(t *testing.T) {
 	}
 	code, out, _ = runCLI("checks", "--json")
 	var rules []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &rules) != nil || len(rules) != 10 || rules[0]["id"] != "TG-001" {
+	if code != 0 || json.Unmarshal([]byte(out), &rules) != nil || len(rules) != 13 || rules[0]["id"] != "TG-001" {
 		t.Errorf("checks json: code=%d len=%d out=%q", code, len(rules), out)
 	}
 	code, out, _ = runCLI("checks")
-	if code != 0 || !strings.Contains(out, "TG-010") || !strings.Contains(out, "SEVERITY") {
+	if code != 0 || !strings.Contains(out, "TG-013") || !strings.Contains(out, "SEVERITY") {
 		t.Errorf("checks text: code=%d out=%q", code, out)
+	}
+	// checks --profile shows the remapped severities and dropped rules.
+	code, out, _ = runCLI("checks", "--profile", "strict")
+	if code != 0 || !strings.Contains(out, "TG-002") || !strings.Contains(out, "high") || strings.Contains(out, "dropped") {
+		t.Errorf("checks strict: code=%d out=%q", code, out)
+	}
+	code, out, _ = runCLI("checks", "--profile", "permissive")
+	if code != 0 || !strings.Contains(out, "dropped") {
+		t.Errorf("checks permissive: code=%d out=%q", code, out)
+	}
+	if code, _, errOut := runCLI("checks", "--profile", "loose"); code != 1 || !strings.Contains(errOut, "invalid profile") {
+		t.Errorf("checks bad profile: code=%d stderr=%q", code, errOut)
+	}
+	if code, _, _ := runCLI("checks", "extra"); code != 1 {
+		t.Errorf("checks extra arg code=%d", code)
 	}
 }
 
@@ -118,7 +133,7 @@ func TestDoctor(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor code=%d stderr=%q stdout=%s", code, errOut, out)
 	}
-	for _, want := range []string{"rule coverage on self-test: 10/10", "benign fixture findings: 0", "status: OK"} {
+	for _, want := range []string{"rule coverage on self-test: 13/13", "benign fixture findings: 0", "status: OK"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor missing %q:\n%s", want, out)
 		}

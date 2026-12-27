@@ -31,7 +31,7 @@ jobs:
         run: go vet ./...
       - name: Tests (synthetic fixtures and local httptest servers only)
         run: go test ./...
-      - name: Offline doctor self-test (10/10 checks, benign fixture zero findings)
+      - name: Offline doctor self-test (13/13 checks, benign fixture zero findings)
         run: go run ./cmd/trustgate doctor
 
   examples-demo:
@@ -46,10 +46,10 @@ jobs:
           cache: true
       - name: Build
         run: go build -o bin/trustgate ./cmd/trustgate
-      - name: Scan the three vulnerable examples
+      - name: Scan the four vulnerable examples
         run: |
           set -euo pipefail
-          for ex in fork-pr-admin wildcard-sub cross-account-chain; do
+          for ex in fork-pr-admin wildcard-sub cross-account-chain gcp-azure-federation; do
             ./bin/trustgate scan "examples/$ex" --repo acme/payments --context "examples/$ex/context.json" \
               --out json --output "$ex.json" --fail-on none --now 2026-12-17T00:00:00Z
           done
@@ -61,6 +61,7 @@ jobs:
               'fork-pr-admin': {('TG-003', 'critical'), ('TG-010', 'critical')},
               'wildcard-sub': {('TG-001', 'high'), ('TG-002', 'medium'), ('TG-004', 'low'), ('TG-005', 'medium'), ('TG-008', 'high')},
               'cross-account-chain': {('TG-006', 'critical'), ('TG-007', 'medium'), ('TG-010', 'high')},
+              'gcp-azure-federation': {('TG-011', 'high'), ('TG-012', 'high'), ('TG-013', 'critical')},
           }
           for name, want in expected.items():
               r = json.load(open(name + '.json'))
@@ -68,9 +69,15 @@ jobs:
               got = {(f['rule_id'], f['severity']) for f in r['findings']}
               assert got == want, (name, got, want)
               assert not r.get('warnings'), (name, r.get('warnings'))
-              assert r['summary']['findings'] == len(want), (name, r['summary'])
+              if name != 'gcp-azure-federation':
+                  assert r['summary']['findings'] == len(want), (name, r['summary'])
               assert all(f.get('path') and f.get('evidence') for f in r['findings']), name
               print(name, 'ok:', sorted(got))
+          r = json.load(open('gcp-azure-federation.json'))
+          assert r['summary']['findings'] == 4, r['summary']
+          assert {f['provider'] for f in r['findings'] if f['rule_id'] == 'TG-011'} == {'gcp'}
+          assert {f['provider'] for f in r['findings'] if f['rule_id'] == 'TG-012'} == {'azure'}
+          print('gcp-azure-federation providers ok')
           PY
       - name: Generate reports, fix plan, graph and explanation
         run: |
@@ -106,6 +113,47 @@ jobs:
           assert all(f.get('baseline') and f.get('status') == 'existing' for f in r['findings'])
           print('baseline ok')
           PY
+      - name: Policy profiles change severities without changing finding IDs
+        run: |
+          set -euo pipefail
+          ./bin/trustgate scan examples/wildcard-sub --repo acme/payments --context examples/wildcard-sub/context.json \
+            --profile strict --out json --output strict.json --fail-on none --now 2026-12-17T00:00:00Z
+          ./bin/trustgate scan examples/wildcard-sub --repo acme/payments --context examples/wildcard-sub/context.json \
+            --profile permissive --out json --output permissive.json --fail-on none --now 2026-12-17T00:00:00Z
+          python3 - <<'PY'
+          import json
+          base = json.load(open('wildcard-sub.json'))
+          strict = json.load(open('strict.json'))
+          perm = json.load(open('permissive.json'))
+          base_ids = sorted(f['id'] for f in base['findings'])
+          assert strict['profile'] == 'strict' and perm['profile'] == 'permissive'
+          assert sorted(f['id'] for f in strict['findings']) == base_ids, 'strict changed finding IDs'
+          kept = sorted(f['id'] for f in perm['findings'])
+          # TG-004 is dropped by the permissive profile; the remaining four stay.
+          assert set(kept) <= set(base_ids) and len(kept) == 4, kept
+          sev = {f['rule_id']: f['severity'] for f in strict['findings']}
+          assert sev == {'TG-001': 'critical', 'TG-002': 'high', 'TG-004': 'medium', 'TG-005': 'high', 'TG-008': 'critical'}, sev
+          psev = {f['rule_id']: f['severity'] for f in perm['findings']}
+          assert psev == {'TG-001': 'medium', 'TG-002': 'low', 'TG-005': 'low', 'TG-008': 'medium'}, psev
+          print('profiles ok')
+          PY
+      - name: AWS import scan and offline drift
+        run: |
+          set -euo pipefail
+          ./bin/trustgate scan examples/aws-import/iac --repo acme/payments --out json --fail-on none \
+            --now 2026-12-27T00:00:00Z --embed-model --output drift-baseline.json
+          ./bin/trustgate drift --baseline examples/aws-import/baseline.json \
+            --import examples/aws-import/snapshot.json --out json --output drift.json || test $? -eq 2
+          python3 - <<'PY'
+          import json
+          r = json.load(open('drift.json'))
+          assert r['schema'] == 'trustgate.drift/v1'
+          assert r['summary'] == {'added': 2, 'removed': 2, 'changed': 2}, r['summary']
+          kinds = {(c['kind'], c['name']) for c in r['added'] + r['removed'] + r['changed']}
+          assert ('role', 'unreferenced-app') in kinds and ('role', 'removed-role') in kinds, kinds
+          assert ('trust_policy', 'deploy') in kinds, kinds
+          print('drift ok')
+          PY
       - name: Upload reports
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -114,9 +162,13 @@ jobs:
             fork-pr-admin.json
             wildcard-sub.json
             cross-account-chain.json
+            gcp-azure-federation.json
             fork-pr.sarif
             wildcard-sub.md
             fix.md
             graph.mmd
             explain.txt
             baseline-scan.json
+            strict.json
+            permissive.json
+            drift.json

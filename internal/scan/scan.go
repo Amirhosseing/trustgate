@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Amirhosseing/trustgate/internal/awsimport"
 	"github.com/Amirhosseing/trustgate/internal/checks"
 	"github.com/Amirhosseing/trustgate/internal/fix"
 	"github.com/Amirhosseing/trustgate/internal/graph"
@@ -28,6 +29,19 @@ type Options struct {
 	Version     string
 	GeneratedAt string
 	Now         time.Time
+
+	// Profile selects a built-in policy profile ("permissive", "balanced",
+	// "strict"). Empty keeps default behavior.
+	Profile string
+	// ChangedOnly keeps only findings whose workflow or IaC file changed since
+	// Since (or uncommitted/untracked changes when Since is empty).
+	ChangedOnly bool
+	Since       string
+	// AWSImport optionally supplies live AWS IAM facts (from `trustgate collect aws`)
+	// as an additional role source.
+	AWSImport *awsimport.Import
+	// EmbedModel embeds the parsed model in the JSON report (used by drift).
+	EmbedModel bool
 }
 
 // Result contains everything produced by one scan.
@@ -53,6 +67,17 @@ func Run(opts Options) (Result, error) {
 	if !info.IsDir() {
 		return Result{}, fmt.Errorf("root %q is not a directory", root)
 	}
+	profile, err := checks.ProfileByName(opts.Profile)
+	if err != nil {
+		return Result{}, err
+	}
+	var changed *ChangedSet
+	if opts.ChangedOnly {
+		changed, err = ChangedFiles(root, opts.Since)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 
 	var warnings []string
 	wfs, wfWarnings, err := gha.ParseDir(root)
@@ -60,11 +85,11 @@ func Run(opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("parse workflows: %w", err)
 	}
 	warnings = append(warnings, wfWarnings...)
-	tfRoles, tfWarnings, err := tf.ParseDir(root)
+	tfFacts, err := tf.ParseFacts(root)
 	if err != nil {
 		return Result{}, fmt.Errorf("parse terraform: %w", err)
 	}
-	warnings = append(warnings, tfWarnings...)
+	warnings = append(warnings, tfFacts.Warnings...)
 	cfnRoles, cfnWarnings, err := cfn.ParseDir(root)
 	if err != nil {
 		return Result{}, fmt.Errorf("parse cloudformation: %w", err)
@@ -102,7 +127,12 @@ func Run(opts Options) (Result, error) {
 	}
 	repo := model.Repository{Owner: owner, Name: name, DefaultBranch: defaultBranch}
 
-	roles := append(append([]model.Role(nil), tfRoles...), cfnRoles...)
+	roles := append(append([]model.Role(nil), tfFacts.Roles...), cfnRoles...)
+	if opts.AWSImport != nil {
+		imported, iw := opts.AWSImport.ModelRoles()
+		warnings = append(warnings, iw...)
+		roles = append(roles, imported...)
+	}
 	sort.Slice(roles, func(i, j int) bool {
 		if roles[i].Source != roles[j].Source {
 			return roles[i].Source < roles[j].Source
@@ -110,9 +140,33 @@ func Run(opts Options) (Result, error) {
 		return roles[i].Name < roles[j].Name
 	})
 
-	m := model.Model{Repository: repo, Workflows: wfs, Roles: roles}
+	m := model.Model{
+		Repository: repo, Workflows: wfs, Roles: roles,
+		GCPProviders:              tfFacts.GCPProviders,
+		GCPServiceAccounts:        tfFacts.GCPServiceAccounts,
+		GCPBindings:               tfFacts.GCPBindings,
+		AzureIdentities:           tfFacts.AzureIdentities,
+		AzureFederatedCredentials: tfFacts.AzureFederatedCredentials,
+		AzureRoleAssignments:      tfFacts.AzureRoleAssignments,
+	}
 	graphRes := graph.Build(m, ctx)
 	findings := checks.Analyze(m, graphRes, ctx)
+	findings = checks.ApplyProfile(findings, profile)
+
+	changedInfo := (*report.ChangedOnlyInfo)(nil)
+	if changed != nil {
+		kept := make([]checks.Finding, 0, len(findings))
+		dropped := 0
+		for _, f := range findings {
+			if findingInChangedSet(f, m, changed) {
+				kept = append(kept, f)
+			} else {
+				dropped++
+			}
+		}
+		findings = kept
+		changedInfo = &report.ChangedOnlyInfo{Since: opts.Since, Files: changed.Files, DroppedFindings: dropped}
+	}
 	plan := fix.Generate(m, graphRes)
 
 	if !ctx.BranchesCollected {
@@ -140,6 +194,58 @@ func Run(opts Options) (Result, error) {
 		Findings:    findings,
 		ContextUsed: contextUsed,
 		Warnings:    warnings,
+		Profile:     profile.Name,
+		ChangedOnly: changedInfo,
+		EmbedModel:  opts.EmbedModel,
 	})
 	return Result{Report: r, Model: m, Graph: graphRes, FixPlan: plan, Context: ctx}, nil
+}
+
+// findingInChangedSet reports whether a finding belongs to a changed file.
+// Findings without a workflow or IaC source file are always kept. A role-based
+// finding is kept when its role's source file is in the changed set; when a
+// role name matches several parsed roles (for example an AWS import and a
+// Terraform definition), any matching source counts.
+func findingInChangedSet(f checks.Finding, m model.Model, changed *ChangedSet) bool {
+	if changed == nil {
+		return true
+	}
+	if f.Workflow != "" {
+		return changed.Contains(f.Workflow)
+	}
+	roleSource := ""
+	if f.RoleARN != "" || f.Role != "" {
+		for _, role := range m.Roles {
+			if role.ARN() != f.RoleARN && (f.Role == "" || role.Name != f.Role) {
+				continue
+			}
+			if changed.Contains(sourceFile(role.Source)) {
+				return true
+			}
+			if roleSource == "" {
+				roleSource = role.Source
+			}
+		}
+	}
+	// Provider findings (TG-011/TG-012) carry the IaC source in their path.
+	if f.Provider == "gcp" || f.Provider == "azure" {
+		for _, step := range f.Path {
+			if strings.HasPrefix(step, "source:") {
+				return changed.Contains(sourceFile(strings.TrimPrefix(step, "source:")))
+			}
+		}
+	}
+	if roleSource != "" {
+		return changed.Contains(sourceFile(roleSource))
+	}
+	return true
+}
+
+// sourceFile extracts the relative file path from a "<file>: <address>" source string.
+func sourceFile(source string) string {
+	source = strings.TrimSpace(source)
+	if i := strings.Index(source, ": "); i > 0 {
+		return source[:i]
+	}
+	return source
 }

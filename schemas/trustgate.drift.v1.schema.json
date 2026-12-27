@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Amirhosseing/trustgate/blob/main/schemas/trustgate.drift.v1.schema.json",
+  "title": "TrustGate drift report (trustgate.drift/v1)",
+  "description": "Added/removed/changed roles, trust policies and permission policies comparing a baseline trustgate.report/v1 scan with an AWS IAM import snapshot (`trustgate drift --out json`). Unknown properties are allowed for forward compatibility.",
+  "type": "object",
+  "required": ["schema", "baseline", "snapshot", "summary", "added", "removed", "changed"],
+  "properties": {
+    "schema": {"const": "trustgate.drift/v1"},
+    "baseline": {"type": "string"},
+    "snapshot": {"type": "string"},
+    "account": {"type": "string"},
+    "region": {"type": "string"},
+    "summary": {
+      "type": "object",
+      "required": ["added", "removed", "changed"],
+      "properties": {
+        "added": {"$ref": "#/$defs/count"},
+        "removed": {"$ref": "#/$defs/count"},
+        "changed": {"$ref": "#/$defs/count"}
+      }
+    },
+    "added": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+    "removed": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+    "changed": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+    "warnings": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "count": {"type": "integer", "minimum": 0},
+    "change": {
+      "type": "object",
+      "required": ["kind", "name"],
+      "properties": {
+        "kind": {"enum": ["role", "trust_policy", "policy"]},
+        "name": {"type": "string"},
+        "role": {"type": "string"},
+        "policy": {"type": "string"},
+        "policy_kind": {"enum": ["inline", "managed", "customer_managed"]},
+        "details": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

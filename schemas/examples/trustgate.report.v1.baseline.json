@@ -2,7 +2,7 @@
   "schema": "trustgate.report/v1",
   "tool": {
     "name": "trustgate",
-    "version": "0.2.1"
+    "version": "0.3.0"
   },
   "generated_at": "2026-12-17T00:00:00Z",
   "repository": {
