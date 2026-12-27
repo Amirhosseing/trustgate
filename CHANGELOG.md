@@ -4,6 +4,10 @@ All notable changes to TrustGate are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Repository CODEOWNERS, issue/PR templates and CITATION.cff.
+
 ### Planned
 
 - Cross-repository reusable workflow resolution (ref/SHA pinned) and workflow input/expression evaluation.
