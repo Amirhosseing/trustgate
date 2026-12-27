@@ -2,7 +2,7 @@
 # InstallerUrl, NestedInstallerFiles and InstallerSha256 from checksums.txt via
 # scripts/update_packaging.py. Submission to the winget repository is manual.
 PackageIdentifier: Amirhosseing.TrustGate
-PackageVersion: 0.2.1
+PackageVersion: 0.3.0
 PackageLocale: en-US
 Publisher: Amirhosseing
 PublisherUrl: https://github.com/Amirhosseing
@@ -33,9 +33,9 @@ Installers:
     InstallerType: zip
     NestedInstallerType: portable
     NestedInstallerFiles:
-      - RelativeFilePath: trustgate_0.2.1_windows_amd64/trustgate.exe
+      - RelativeFilePath: trustgate_0.3.0_windows_amd64/trustgate.exe
         PortableCommandAlias: trustgate
-    InstallerUrl: https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_windows_amd64.zip
-    InstallerSha256: 2ecaa3e6977a523e6dca3076484b350b42bafa23b462a19dc79de77a687ed1c8
+    InstallerUrl: https://github.com/Amirhosseing/trustgate/releases/download/v0.3.0/trustgate_0.3.0_windows_amd64.zip
+    InstallerSha256: 243b8dd68fdcd872cc5e1597c7b31416c9f4083f6336b87c93e9505cf4212e93
 ManifestType: singleton
 ManifestVersion: 1.6.0

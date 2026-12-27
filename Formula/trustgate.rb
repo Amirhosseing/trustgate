@@ -1,7 +1,7 @@
 class Trustgate < Formula
   desc "Offline CI-to-cloud OIDC identity trust audit for GitHub Actions and AWS IAM"
   homepage "https://github.com/Amirhosseing/trustgate"
-  version "0.2.1"
+  version "0.3.0"
   license "Apache-2.0"
 
   livecheck do
@@ -11,21 +11,21 @@ class Trustgate < Formula
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_darwin_arm64.tar.gz"
-      sha256 "e3e56e5730683d5c4bf5a9bdcaacdbb53fb72f367080a42142e05670e0921ece"
+      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.3.0/trustgate_0.3.0_darwin_arm64.tar.gz"
+      sha256 "82aaf006834b166beabedd7084d2ffcbc081b37f9b6d8e44a2352eb98a12fd72"
     else
-      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_darwin_amd64.tar.gz"
-      sha256 "1fef75f6fe60bb251073d850a484979936042b59c57525511eeaab1109991e89"
+      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.3.0/trustgate_0.3.0_darwin_amd64.tar.gz"
+      sha256 "fba06e99fbb380e1f5ad808354eb3dd10d7a7a08ab4248ad5578057d0bcb1e91"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_linux_arm64.tar.gz"
-      sha256 "7bedf5a589682f2373c77d75584683d6f6842a055e7658704266773957335d3e"
+      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.3.0/trustgate_0.3.0_linux_arm64.tar.gz"
+      sha256 "9e983a2a344c2378b80c0e885933efdfcd0b2db73880df78bc231d007ed53364"
     else
-      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.2.1/trustgate_0.2.1_linux_amd64.tar.gz"
-      sha256 "ea0d79b30d86055a73f38a67c30d0b7b07e2d0cf69a3b82adc7c4a5cccc93631"
+      url "https://github.com/Amirhosseing/trustgate/releases/download/v0.3.0/trustgate_0.3.0_linux_amd64.tar.gz"
+      sha256 "797798da0817c1305c9e297a5532bdcc6c5a7f27e1a3bf0014fb7a96dbe69980"
     end
   end
 
@@ -34,6 +34,6 @@ class Trustgate < Formula
   end
 
   test do
-    assert_match "trustgate 0.2.1", shell_output("#{bin}/trustgate version")
+    assert_match "trustgate 0.3.0", shell_output("#{bin}/trustgate version")
   end
 end
