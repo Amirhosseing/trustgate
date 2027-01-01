@@ -168,7 +168,7 @@ func Generate(m model.Model, res graph.Result) Plan {
 		for _, job := range wf.Jobs {
 			if len(job.OIDCUsage) > 0 {
 				fix.OIDCJobs = append(fix.OIDCJobs, job.ID)
-			} else if job.OIDCWrite && job.Uses == "" {
+			} else if job.OIDCWrite && job.Uses == "" && len(job.CloudLogins) == 0 && !job.UsesIDTokenOutsideCloud() {
 				fix.UnusedIDTokenJobs = append(fix.UnusedIDTokenJobs, job.ID)
 			}
 		}
