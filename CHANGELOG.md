@@ -8,6 +8,10 @@ All notable changes to TrustGate are documented here. The format follows [Keep a
 
 - Repository CODEOWNERS, issue/PR templates and CITATION.cff.
 
+### Fixed
+
+- `TG-004` no longer reports jobs that use `id-token: write` for signing, build attestations, GitHub Pages or trusted publishing. `trustgate fix` no longer calls those jobs, or jobs with a GCP or Azure login, unused.
+
 ### Planned
 
 - Cross-repository reusable workflow resolution (ref/SHA pinned) and workflow input/expression evaluation.

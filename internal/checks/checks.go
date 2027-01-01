@@ -265,7 +265,7 @@ func (a *analyzer) checkForkPR() {
 func (a *analyzer) checkUnusedIDToken() {
 	for _, wf := range a.m.Workflows {
 		for _, job := range wf.Jobs {
-			if !job.OIDCWrite || len(job.OIDCUsage) > 0 || len(job.CloudLogins) > 0 || job.Uses != "" {
+			if !job.OIDCWrite || len(job.OIDCUsage) > 0 || len(job.CloudLogins) > 0 || job.Uses != "" || job.UsesIDTokenOutsideCloud() {
 				continue
 			}
 			key := wf.Path + "|" + job.ID
@@ -274,7 +274,7 @@ func (a *analyzer) checkUnusedIDToken() {
 			a.add("TG-004", "low", key, msg, Finding{
 				Workflow: wf.Path, Job: job.ID, Evidence: evidence,
 				Path:           []string{a.repoLabel(), "workflow:" + wf.Path, "job:" + job.ID, "permissions: id-token=write"},
-				Recommendation: "Remove id-token: write or move it to the job that actually assumes a role; grant only the permissions the job needs (for example contents: read).",
+				Recommendation: "Remove id-token: write or move it to the job that uses it; grant only the permissions the job needs (for example contents: read).",
 			})
 		}
 	}

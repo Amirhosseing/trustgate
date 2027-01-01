@@ -219,10 +219,11 @@ func TestUnusedIDToken(t *testing.T) {
 	oidcJob := idTokenJob("deploy", roleARN)
 	oidcJob.Permissions = wfPerms
 	noOIDC := model.Job{ID: "lint", Permissions: wfPerms, OIDCWrite: true, Steps: []model.Step{{Run: "go test ./..."}}}
+	signing := model.Job{ID: "sign", Permissions: wfPerms, OIDCWrite: true, Steps: []model.Step{{Uses: "actions/attest-build-provenance@v3"}}}
 	reusable := model.Job{ID: "call", Permissions: wfPerms, OIDCWrite: true, Uses: "./.github/workflows/other.yml"}
 	wf := model.Workflow{
 		Path: ".github/workflows/deploy.yml", Triggers: []model.Trigger{{Event: "push", Branches: []string{"main"}}},
-		Permissions: wfPerms, Jobs: []model.Job{oidcJob, noOIDC, reusable},
+		Permissions: wfPerms, Jobs: []model.Job{oidcJob, noOIDC, signing, reusable},
 	}
 	fs, _ := analyze(t, repoModel([]model.Role{r}, wf), nil)
 	if countRule(fs, "TG-004") != 1 {
